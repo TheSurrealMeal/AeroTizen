@@ -6,9 +6,9 @@
     {
       "file": "cloud.jpg",
       "reference_sha256": "c9532825d193ded22e45acbd9e39a2f2d94d2fe03cd77225b2c2c34893d12688",
-      "sha256": "c1d73ecb6d6396a8761571d3ae08207ed44a06bc4e7bc3afb1235548af4421af",
+      "sha256": "a4531bef3906aa63d7312cdf828fe7a1dc484abc12f324698195c10736afc10c",
       "reference_bytes": 569765,
-      "bytes": 344604
+      "bytes": 266040
     },
     {
       "file": "fog.jpg",

@@ -1,16 +1,20 @@
+import type { SettingsValues } from "../../contracts/preferences";
+import type { WifiDetails } from "../../contracts/status";
 import { getAppGridColumns } from "../../shared/apps/appCardSizes";
 import { getHomeLayout, usesHomeAppRail } from "../../shared/homeLayout";
 import { createInputScope } from "../../shared/input/createInputScope";
 import { focusControl } from "../../shared/navigation/focusControl";
 import { createStore } from "../../shared/state/createStore";
-import { ADD_APPS_KEY } from "../homeControls";
+import { describeNetwork } from "../../status/presentation/network";
+import { ADD_APPS_KEY, NETWORK_KEY } from "../homeControls";
 import type { HomeEnvironment, HomeMenuChoice, HomeState, Page } from "../types";
 
 import { revealHorizontalItem } from "./horizontalScroll";
 import { createProgrammeMemory } from "./programmeMemory";
 
-const HEADER_KEYS = ["gear", "samsung-home-shortcut", "home-tab", "apps-tab"] as const;
-const CLOCK_FIRST_HEADER_KEYS = ["home-tab", "apps-tab", "gear", "samsung-home-shortcut"] as const;
+const SHORTCUT_KEYS = ["gear", "samsung-home-shortcut"] as const;
+const TAB_KEYS = ["home-tab", "apps-tab"] as const;
+const NETWORK_DETAILS_MS = 6000;
 // Reserve 16px for the focus outline beyond the 112px top and 80px bottom fades.
 const TOP_SCROLL_CLEARANCE = 128;
 const BOTTOM_SCROLL_CLEARANCE = 96;
@@ -25,6 +29,11 @@ const APP_MENU_CHOICES = {
 } as const;
 
 type Rows = readonly (readonly string[])[];
+
+const getHeaderKeys = ({ clockPosition, showNetwork }: Pick<SettingsValues, "clockPosition" | "showNetwork">) => {
+  const shortcuts = showNetwork ? [...SHORTCUT_KEYS, NETWORK_KEY] : SHORTCUT_KEYS;
+  return clockPosition === "start" ? [...TAB_KEYS, ...shortcuts] : [...shortcuts, ...TAB_KEYS];
+};
 
 const getSelectedKey = (rows: Rows, selected: string, started: boolean) => {
   const first = rows[1]?.[0];
@@ -202,8 +211,7 @@ export const createHomeController = (
     const appRows = Array.from({ length: Math.ceil(all.length / rowLength) }, (_, index) =>
       all.slice(index * rowLength, (index + 1) * rowLength),
     );
-    const clockFirst = preferences.clockPosition === "start";
-    const allRows: (readonly string[])[] = [clockFirst ? CLOCK_FIRST_HEADER_KEYS : HEADER_KEYS];
+    const allRows: (readonly string[])[] = [getHeaderKeys(preferences)];
     if (page === "apps") {
       allRows.push(...appRows);
       if (appKeys.length) {
@@ -348,6 +356,15 @@ export const createHomeController = (
         runtime.homewatch.openSamsungHome();
       } else {
         runtime.homewatch.useSamsungHome();
+      }
+    } else if (key === NETWORK_KEY) {
+      const { network } = runtime;
+      const describe = (details: WifiDetails) =>
+        runtime.toast(describeNetwork(network.getSnapshot(), details, runtime.translate), NETWORK_DETAILS_MS);
+      if (network.getSnapshot().kind === "wifi") {
+        network.describeWifi(describe);
+      } else {
+        describe({ address: null, name: null });
       }
     } else if (key === "home-tab" || key === "apps-tab") {
       showPage(key === "home-tab" ? "home" : "apps");

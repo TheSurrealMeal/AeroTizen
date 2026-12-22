@@ -10,6 +10,7 @@ exports.installHomeWatcher = (context, catalog = appCatalog) => {
     appId: runtime.config.APP_ID,
     catalog,
     now: () => context.Date?.now() ?? Date.now(),
+    onSwitchedOn: context.onSwitchedOn,
     platform: createHomeWatcherPlatform({
       ...window,
       document: context.document,

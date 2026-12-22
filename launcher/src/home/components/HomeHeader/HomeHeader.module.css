@@ -106,6 +106,14 @@
   transition: color var(--motion-duration-feedback) linear;
 }
 
+/* The network symbol brings its own padding, and keeps its warning colour when offline. */
+.shortcut.network > svg {
+  width: 64px;
+  height: 64px;
+  background: transparent;
+  box-shadow: none;
+}
+
 .notice {
   position: absolute;
   top: 5px;

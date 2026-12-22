@@ -24,7 +24,9 @@ interface Props extends SettingsSectionProps {
 
 export const WeatherSettings = ({ settings, actions, active }: Props) => {
   const { t } = useTranslation();
-  const search = useWeatherLocation(active && settings.showWeather, actions);
+  // The weather photos need a location too, also while the header shows no weather.
+  const usesLocation = settings.showWeather || settings.weatherPhoto;
+  const search = useWeatherLocation(active && usesLocation, actions);
   let location = t("common.automatic");
   if (settings.weatherLocation) {
     location = t("weather.manualLocation", {
@@ -67,7 +69,7 @@ export const WeatherSettings = ({ settings, actions, active }: Props) => {
             {location}
           </span>
         }
-        hidden={!settings.showWeather}
+        hidden={!usesLocation}
         detailsHidden={!search.editing}
         fullWidthDetails
         details={

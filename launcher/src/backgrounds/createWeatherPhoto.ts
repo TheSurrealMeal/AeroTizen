@@ -24,6 +24,9 @@ export const weatherPhotoScene = (reading: WeatherReading | null, phase: SolarPh
   return photo || (code >= 51 && code <= 67 ? "rain" : "cloud");
 };
 
+// After a night in standby the reading is out of date, and the next one is only a moment away.
+const KEEP_PHOTO_MS = 120_000;
+
 type PhotoWindow = Pick<Window & typeof globalThis, "Date" | "Image" | "setInterval" | "clearInterval"> & {
   document: Pick<Document, "hidden" | "addEventListener" | "removeEventListener">;
 };
@@ -34,6 +37,7 @@ export const createWeatherPhoto = (weather: WeatherPhotoSource, enabled: () => b
   let failed: WeatherPhotoScene | null = null;
   let pending: { scene: WeatherPhotoScene; image: HTMLImageElement } | undefined;
   let timer: number | undefined;
+  let missingSince: number | undefined;
 
   const cancelImage = () => {
     if (pending) {
@@ -46,6 +50,7 @@ export const createWeatherPhoto = (weather: WeatherPhotoSource, enabled: () => b
     cancelImage();
     browser.clearInterval(timer);
     timer = undefined;
+    missingSince = undefined;
   };
   const load = (next: WeatherPhotoScene | null) => {
     if (pending && next === pending.scene) {
@@ -88,8 +93,18 @@ export const createWeatherPhoto = (weather: WeatherPhotoSource, enabled: () => b
     if (!timer) {
       timer = browser.setInterval(update, 60000);
     }
+    const now = browser.Date.now();
     const reading = weather.currentReading();
-    load(weatherPhotoScene(reading, weather.solarPhase(reading, browser.Date.now())));
+    const scene = weatherPhotoScene(reading, weather.solarPhase(reading, now));
+    if (scene || !getSnapshot()) {
+      missingSince = undefined;
+    } else {
+      missingSince ??= now;
+      if (now >= missingSince && now - missingSince < KEEP_PHOTO_MS) {
+        return;
+      }
+    }
+    load(scene);
   };
   const unsubscribe = weather.subscribe(update);
   document.addEventListener("visibilitychange", update);

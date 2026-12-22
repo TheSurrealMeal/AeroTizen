@@ -3,13 +3,14 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Theme } from "../../../contracts/preferences";
 import { useStoreSelector } from "../../../shared/hooks/useStore";
 import { useTranslation } from "../../../shared/i18n/useTranslation";
+import { NETWORK_KEY } from "../../homeControls";
 import type { HomeEnvironment } from "../../types";
 
 import styles from "./HeaderFocusIndicator.module.css";
 
 const GROUP_KEYS: Record<"tabs" | "shortcuts", readonly string[]> = {
   tabs: ["home-tab", "apps-tab"],
-  shortcuts: ["gear", "samsung-home-shortcut"],
+  shortcuts: ["gear", "samsung-home-shortcut", NETWORK_KEY],
 };
 
 interface PlateBox {

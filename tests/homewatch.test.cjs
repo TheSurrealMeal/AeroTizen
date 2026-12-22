@@ -106,6 +106,7 @@ function harness(options = {}) {
     clearTimeout: cancel,
   };
   const context = {
+    onSwitchedOn: options.onSwitchedOn,
     window,
     document,
     XMLHttpRequest,
@@ -508,6 +509,18 @@ test("the page tells the helper when it goes and which devices are on", () => {
   h.A.homewatch.dispose();
   h.A.homewatch.reportInputs(sources(false));
   assert.equal(told().length, count);
+});
+
+test("the page passes on how long a console may still turn out to have switched the TV on", () => {
+  const heard = [];
+  const h = harness({ onSwitchedOn: (ms) => heard.push(ms) });
+  h.A.homewatch.request("/home");
+  h.requests[0].reply({ awaitConsoleMs: 27000 });
+  h.A.homewatch.request("/home");
+  h.requests[1].reply({ awaitConsoleMs: null });
+  h.A.homewatch.request("/");
+  h.requests[2].reply({ awaitConsoleMs: 20000 });
+  assert.deepEqual(heard, [27000]);
 });
 
 test("an old home recovery cannot rearm the watcher after a newer leave request", async () => {

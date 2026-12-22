@@ -14,10 +14,10 @@ export const mountToast = (host: HTMLElement) => {
     timer = undefined;
     renderMessage(null);
   };
-  const toast = (message: string) => {
+  const toast = (message: string, durationMs = TOAST_DURATION_MS) => {
     window.clearTimeout(timer);
     renderMessage(message);
-    timer = window.setTimeout(hideToast, TOAST_DURATION_MS);
+    timer = window.setTimeout(hideToast, durationMs);
   };
 
   renderMessage(null);

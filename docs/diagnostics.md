@@ -87,6 +87,9 @@ restarts of the service. In an export they use these fields:
 | Input on screen, input left | `handoff.accepted`, `watcher.unwatched` | `action: hdmi`, `line`: port, `reason` |
 | App opened elsewhere | `watcher.blocked` | `reason: another app is active`, `app_id` |
 | App still starting | `watcher.checking` | `action: watch`, `app_id` |
+| The TV said it is on, after standby | `watcher.checking` | `action: status`, `status: ok`, `line`: which question it answered, `code`: milliseconds |
+| Inputs read after standby | `watcher.checking` | `action: hdmi`, `status`, `code`: milliseconds |
+| App that runs in the background as the TV wakes up | `watcher.checking` | `action: watch`, `status: unconfirmed`, `app_id`, `line`: 1 Netflix, 2 Prime Video, 3 Disney+, 4 YouTube, `code`: milliseconds since it was first seen |
 | Slow list of apps | `watcher.checking` | `action: list`, `status`, `code`: milliseconds, `line`: answered, `column`: asked |
 | Launcher opened, or refused | `app.launch_accepted`, `app.launch_failed` | The launcher's `app_id` |
 | Why it was opened | `watcher.launch` | `reason`. `on`: the TV was switched on. `off`: the device behind the open input was switched off |

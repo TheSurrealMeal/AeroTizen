@@ -1,8 +1,10 @@
 import type { SettingsStore } from "../contracts/preferences";
-import type { NetworkPlatform, NetworkService, NetworkSnapshot } from "../contracts/status";
+import type { NetworkPlatform, NetworkService, NetworkSnapshot, WifiDetails } from "../contracts/status";
 import { createStore } from "../shared/state/createStore";
 
 const REFRESH_INTERVAL_MS = 60_000;
+const DETAILS_TIMEOUT_MS = 2_000;
+const NO_DETAILS: WifiDetails = Object.freeze({ address: null, name: null });
 
 export const createNetworkService = ({
   platform,
@@ -11,7 +13,7 @@ export const createNetworkService = ({
 }: {
   platform: NetworkPlatform;
   settings: Pick<SettingsStore, "getSnapshot" | "subscribe">;
-  timers: Pick<Window, "setInterval" | "clearInterval">;
+  timers: Pick<Window, "setInterval" | "clearInterval" | "setTimeout" | "clearTimeout">;
 }): NetworkService => {
   const store = createStore<NetworkSnapshot>(
     Object.freeze({
@@ -71,6 +73,18 @@ export const createNetworkService = ({
         subscriptions.delete(unsubscribe);
         unsubscribe();
       };
+    },
+    describeWifi(done) {
+      let waiting = true;
+      const finish = (details: WifiDetails) => {
+        if (waiting && !disposed) {
+          waiting = false;
+          timers.clearTimeout(deadline);
+          done(details);
+        }
+      };
+      const deadline = timers.setTimeout(() => finish(NO_DETAILS), DETAILS_TIMEOUT_MS);
+      platform.readWifi(finish);
     },
     refresh,
     start() {

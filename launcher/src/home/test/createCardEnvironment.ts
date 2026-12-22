@@ -23,6 +23,7 @@ export const createCardEnvironment = (selected = "", presentation: Partial<AppPr
       learnIpControlInput: () => Promise.resolve({ status: "unavailable" }),
       getSnapshot: () => ({ sources: [], visibleSources: [], playback: "idle" }),
       alwaysVisible: () => false,
+      awaitConsole: () => undefined,
       hasRecognizedDevice: () => false,
       isVisible: () => true,
       label: (source, defaultLabel) => source.editName ?? defaultLabel ?? runtime.inputs.portName(source),

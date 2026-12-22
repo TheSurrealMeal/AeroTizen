@@ -3,6 +3,9 @@ const assert = require("node:assert/strict");
 const { loadTypeScript } = require("./helpers/load_typescript.cjs");
 const { createTestSettings } = require("./helpers/settings.cjs");
 const { createNetworkService } = loadTypeScript("launcher/src/services/createNetworkService.ts");
+const { createNetworkPlatform } = loadTypeScript("launcher/src/platform/tizen/createNetworkPlatform.ts");
+const { describeNetwork } = loadTypeScript("launcher/src/status/presentation/network.ts");
+const { translateEnglish } = require("./helpers/translate_english.cjs");
 
 const harness = () => {
   const settings = createTestSettings();
@@ -10,6 +13,8 @@ const harness = () => {
   const watches = new Set();
   const intervals = new Map();
   const reads = [];
+  const details = [];
+  const timeouts = new Map();
   let nextTimer = 0;
   const service = createNetworkService({
     settings: {
@@ -31,12 +36,19 @@ const harness = () => {
           request.cancelled = true;
         };
       },
+      readWifi: (done) => details.push(done),
       subscribe(listener) {
         watches.add(listener);
         return () => watches.delete(listener);
       },
     },
     timers: {
+      setTimeout(callback, delay) {
+        const id = nextTimer++;
+        timeouts.set(id, { callback, delay });
+        return id;
+      },
+      clearTimeout: (id) => timeouts.delete(id),
       setInterval(callback, delay) {
         const id = nextTimer++;
         intervals.set(id, { callback, delay });
@@ -47,8 +59,61 @@ const harness = () => {
       },
     },
   });
-  return { service, settings, watches, preferenceListeners, intervals, reads };
+  return { service, settings, watches, preferenceListeners, intervals, reads, details, timeouts };
 };
+
+test("the network's name is only asked for on request, and answered once, also when the TV stays silent", () => {
+  const h = harness();
+  h.service.start();
+  assert.equal(h.details.length, 0);
+  const answers = [];
+  h.service.describeWifi((details) => answers.push(details));
+  h.details[0]({ address: "192.0.2.10", name: "Home" });
+  assert.deepEqual(answers, [{ address: "192.0.2.10", name: "Home" }]);
+  assert.equal(h.timeouts.size, 0);
+  h.service.describeWifi((details) => answers.push(details));
+  const [{ callback, delay }] = h.timeouts.values();
+  assert.equal(delay, 2000);
+  callback();
+  h.details[1]({ address: null, name: "Too late" });
+  assert.deepEqual(answers[1], { address: null, name: null });
+  assert.equal(answers.length, 2);
+});
+
+test("the TV's network details are used where they make sense", () => {
+  const read = (value, system = true) => {
+    let answer;
+    const systeminfo = {
+      getPropertyValue(property, done, failed) {
+        assert.equal(property, "WIFI_NETWORK");
+        if (value === "throws") throw new Error("NotSupportedError");
+        if (value === "fails") failed();
+        else done(value);
+      },
+    };
+    const host = { navigator: {}, addEventListener() {}, removeEventListener() {} };
+    if (system) host.tizen = { systeminfo };
+    createNetworkPlatform(host).readWifi((details) => (answer = details));
+    return answer;
+  };
+  assert.deepEqual(read({ ssid: " Home ", ipAddress: "192.0.2.10" }), { address: "192.0.2.10", name: "Home" });
+  for (const value of [{ ssid: "", ipAddress: 7 }, {}, null, "fails", "throws"]) {
+    assert.deepEqual(read(value), { address: null, name: null });
+  }
+  assert.deepEqual(read({}, false), { address: null, name: null });
+});
+
+test("the connection is described in one line, with only what the TV tells", () => {
+  const line = (kind, strength, name = null, address = null) =>
+    describeNetwork({ kind, strength, visible: true }, { address, name }, translateEnglish);
+  assert.equal(line("wifi", 1, "Home", "192.0.2.10"), "Connected to Home · Strong signal · 192.0.2.10");
+  assert.equal(line("wifi", 0.5, "Home"), "Connected to Home · Medium signal");
+  assert.equal(line("wifi", 0.2), "Connected over Wi-Fi · Weak signal");
+  assert.equal(line("wifi", null, null, "192.0.2.10"), "Connected over Wi-Fi · 192.0.2.10");
+  assert.equal(line("ethernet", null), "Connected by cable");
+  assert.equal(line("offline", null), "Not connected to the internet");
+  assert.equal(line("unknown", null), "Network status unavailable");
+});
 
 test("consumers share one native watch and poller; reads and subscriptions perform no hardware work", () => {
   const h = harness();

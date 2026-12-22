@@ -1,8 +1,10 @@
 import type { NetworkPlatform, NetworkReading } from "../../contracts/status";
 
 interface SystemInfoValue {
+  ipAddress?: unknown;
   networkType?: unknown;
   signalStrength?: unknown;
+  ssid?: unknown;
 }
 
 interface SystemInfo {
@@ -22,6 +24,7 @@ interface NetworkHost extends Pick<Window, "addEventListener" | "removeEventList
 }
 
 const SIGNAL_STRENGTHS = [0.2, 0.5, 0.5, 1, 1] as const;
+const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
 
 export const createNetworkPlatform = (host: NetworkHost): NetworkPlatform => {
   const system = host.tizen?.systeminfo;
@@ -97,6 +100,22 @@ export const createNetworkPlatform = (host: NetworkHost): NetworkPlatform => {
       return () => {
         cancelled = true;
       };
+    },
+    readWifi(done) {
+      const unknown = () => done({ address: null, name: null });
+      try {
+        if (!system) {
+          unknown();
+          return;
+        }
+        system.getPropertyValue(
+          "WIFI_NETWORK",
+          (value) => done({ address: text(value?.ipAddress), name: text(value?.ssid) }),
+          unknown,
+        );
+      } catch {
+        unknown();
+      }
     },
     subscribe(listener) {
       let active = true;

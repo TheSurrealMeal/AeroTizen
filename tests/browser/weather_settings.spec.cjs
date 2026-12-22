@@ -120,3 +120,41 @@ test("weather can be enabled, searched, saved and restored to automatic location
   expect(h.searches).toEqual(["Paris"]);
   expect(h.errors).toEqual([]);
 });
+
+test("the weather photos say what is missing, and their location can be set without weather in the header", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.unroute("https://ipapi.co/**");
+  await page.route("https://ipapi.co/**", (route) => route.fulfill({ status: 429, json: { error: true } }));
+  const day = Math.floor(Date.now() / 1000);
+  await page.route("https://api.open-meteo.com/**", (route) =>
+    route.fulfill({
+      json: {
+        current: { temperature_2m: 12, weather_code: 3 },
+        daily: { sunrise: [day - 6 * 3600], sunset: [day + 6 * 3600] },
+      },
+    }),
+  );
+  await page.evaluate(() => localStorage.removeItem("aerotizen.weather.v2"));
+  await page.reload();
+  await page.locator("#gear").click();
+  await openCategory(page, "wallpaper");
+  await page.locator('[data-key="wallpaper-categories:photo"]').click();
+  const hint = page.getByText("No weather yet, so there is no photo.");
+  await expect(hint).toBeVisible();
+  await expect(page.locator("#weather-photo")).toHaveCount(0);
+  await openCategory(page, "weather");
+  await expect(page.getByRole("switch", { name: "Show weather", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "false",
+  );
+  await page.locator('[data-key="weather:change"]').click();
+  await page.getByRole("textbox", { name: "Weather location", exact: true }).fill("Paris");
+  await page.locator('[data-key="weather:search"]').click();
+  await page.locator('[data-key="weather:result:0"]').click();
+  await expect(page.locator("#weather-photo")).toHaveAttribute("data-weather-photo", "cloud");
+  await openCategory(page, "wallpaper");
+  await expect(page.getByText("Photos change with the weather and time of day.")).toBeVisible();
+  await expect(hint).toHaveCount(0);
+});

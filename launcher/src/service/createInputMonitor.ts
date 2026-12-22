@@ -1,9 +1,10 @@
+import { isConsoleName } from "../shared/inputs/inputSources";
+
 const VIDEO_SOURCE_PROPERTY = "VIDEOSOURCE";
 const HDMI = "HDMI";
 const READ_TIMEOUT_MS = 1_000;
 const READ_PATIENCE_MS = 2_000;
 const MAX_REPORT_CHARACTERS = 4_096;
-const CONSOLE_NAME = /play ?station|\bps ?[1-9]\b|xbox|nintendo|\bswitch\b|steam|game|console/i;
 
 export interface InputMonitorHost {
   readonly systeminfo?: {
@@ -58,7 +59,7 @@ const readInputs = (value: unknown): InputReading[] | null => {
       const key = entry && inputKey(entry.type, entry.number);
       if (entry && key) {
         const name = typeof entry.editName === "string" ? entry.editName : "";
-        readings.push({ key, name, console: CONSOLE_NAME.test(name), on: connected || entry.signal === true });
+        readings.push({ key, name, console: isConsoleName(name), on: connected || entry.signal === true });
       }
     });
   };

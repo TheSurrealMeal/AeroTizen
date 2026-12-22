@@ -9,6 +9,8 @@ const { createInputsPlatform } = loadTypeScript("launcher/src/platform/tizen/cre
 function harness(preferences = {}, ipControl) {
   const events = new Map();
   const visibility = new Set();
+  const keys = new Set();
+  const documentListeners = { keydown: keys, visibilitychange: visibility };
   const watches = new Map();
   const intervals = new Map();
   const timeouts = new Map();
@@ -32,8 +34,8 @@ function harness(preferences = {}, ipControl) {
       get hidden() {
         return state.hidden;
       },
-      addEventListener: (_, fn) => visibility.add(fn),
-      removeEventListener: (_, fn) => visibility.delete(fn),
+      addEventListener: (name, fn) => documentListeners[name].add(fn),
+      removeEventListener: (name, fn) => documentListeners[name].delete(fn),
     },
     AeroTizen: {
       homewatch: {
@@ -88,9 +90,12 @@ function harness(preferences = {}, ipControl) {
         return id;
       },
       clearInterval: (id) => intervals.delete(id),
-      setTimeout: (fn) => {
+      setTimeout: (fn, ms) => {
         const id = ++nextId;
-        timeouts.set(id, fn);
+        timeouts.set(
+          id,
+          Object.assign(() => timeouts.delete(id) && fn(), { ms }),
+        );
         return id;
       },
       clearTimeout: (id) => timeouts.delete(id),
@@ -98,7 +103,22 @@ function harness(preferences = {}, ipControl) {
     translate: translateEnglish,
     toast: (message) => toasts.push(message),
   });
-  return { service, settings, host, state, pending, native, toasts, events, visibility, watches, intervals, timeouts };
+  return {
+    service,
+    settings,
+    host,
+    state,
+    pending,
+    native,
+    toasts,
+    events,
+    visibility,
+    keys,
+    watches,
+    intervals,
+    timeouts,
+    runTimeout: (ms) => [...timeouts.values()].find((fn) => fn.ms === ms)?.(),
+  };
 }
 
 test("inputs publish immutable view data, retain unchanged records and keep native objects private", () => {
@@ -201,6 +221,7 @@ test("start owns one foreground poller, native watch and visibility/Home listene
   assert.equal(h.intervals.size, 1);
   assert.equal(h.watches.size, 1);
   assert.equal(h.visibility.size, 1);
+  assert.equal(h.keys.size, 1);
   assert.equal(h.events.size, 1);
   assert.equal(h.state.reads, 1);
   h.state.hidden = true;
@@ -216,7 +237,86 @@ test("start owns one foreground poller, native watch and visibility/Home listene
   h.service.start();
   h.service.load();
   assert.equal(h.state.reads, 2);
-  assert.equal(h.intervals.size + h.watches.size + h.visibility.size + h.events.size, 0);
+  assert.equal(h.intervals.size + h.watches.size + h.visibility.size + h.keys.size + h.events.size, 0);
+});
+
+const PS5 = { type: "HDMI", number: 1, editName: "PlayStation 5" };
+const consoleOff = { connected: [], disconnected: [PS5] };
+const consoleOn = { connected: [PS5], disconnected: [] };
+
+test("a console that switched the TV on gets the screen once the TV notices it", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
+  h.service.awaitConsole(30000);
+  assert.deepEqual(
+    [...h.timeouts.values()].map(({ ms }) => ms),
+    [30000],
+  );
+  h.state.report = consoleOn;
+  [...h.watches.values()][0]();
+  assert.equal(h.native.length, 0, "the TV gets the first chance to switch by itself");
+  h.runTimeout(2000);
+  assert.equal(h.native.length, 1);
+  assert.equal(h.native[0], PS5);
+  assert.equal(h.timeouts.size, 0);
+  h.service.load();
+  assert.equal(h.native.length, 1, "only once");
+});
+
+test("a console that is already on when the launcher comes up gets the screen too", () => {
+  const h = harness();
+  h.state.report = consoleOn;
+  h.service.start();
+  assert.equal(h.timeouts.size, 0, "without a switch-on it stays a tile");
+  h.service.awaitConsole(12000);
+  h.runTimeout(2000);
+  assert.equal(h.native.length, 1);
+});
+
+test("nothing takes the screen from somebody who uses the launcher, and never after the time is up", () => {
+  for (const [name, stop] of [
+    ["a key", (h) => [...h.keys][0]()],
+    ["the time is up", (h) => h.runTimeout(30000)],
+    ["another app is on screen", (h) => ((h.state.hidden = true), [...h.visibility][0]())],
+    ["disposal", (h) => h.service.dispose()],
+  ]) {
+    for (const early of [true, false]) {
+      const h = harness();
+      h.state.report = consoleOff;
+      h.service.start();
+      h.service.awaitConsole(30000);
+      if (early) stop(h);
+      h.state.report = consoleOn;
+      h.service.load();
+      if (!early) stop(h);
+      h.runTimeout(2000);
+      h.state.hidden = false;
+      h.service.load();
+      h.runTimeout(2000);
+      assert.equal(h.native.length, 0, name);
+      assert.equal(h.timeouts.size, 0, name);
+    }
+  }
+});
+
+test("only a console that stays on gets the screen, not another device", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
+  h.service.awaitConsole(30000);
+  h.state.report = { connected: [{ type: "HDMI", number: 2, editName: "Soundbar" }], disconnected: [PS5] };
+  h.service.load();
+  assert.equal(h.runTimeout(2000), undefined);
+  h.state.report = consoleOn;
+  h.service.load();
+  h.state.report = consoleOff;
+  h.runTimeout(2000);
+  assert.equal(h.native.length, 0);
+  h.state.report = consoleOn;
+  h.service.load();
+  h.runTimeout(2000);
+  assert.equal(h.native.length, 1);
 });
 
 test("HDMI handoff leaves playback idle and cable changes do not open an embedded window", () => {

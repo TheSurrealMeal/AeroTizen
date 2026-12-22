@@ -21,6 +21,7 @@ const CACHE_KEY = "aerotizen.weather.v2";
 const FORECAST_FIELDS =
   "&current=temperature_2m,weather_code,is_day&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min";
 const REFRESH_INTERVAL_MS = 20 * 60 * 1000;
+const RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000] as const;
 
 interface WeatherOptions {
   readonly fetch: boolean;
@@ -60,6 +61,8 @@ export const createWeatherService = ({
   let interval: number | undefined;
   let requestOptions: WeatherOptions | undefined;
   let lastRefresh: { source: string; unit: TemperatureUnit; at: number } | undefined;
+  let failures = 0;
+  let retryAt: number | undefined;
 
   const options = (): WeatherOptions => {
     const values = settings.getSnapshot();
@@ -172,15 +175,24 @@ export const createWeatherService = ({
       return;
     }
     requestOptions = opt;
+    retryAt = undefined;
     lastRefresh = { source: opt.source, unit: opt.unit, at: now() };
     const current = () => {
       const next = options();
       return !disposed && next.fetch && version === generation && next.source === opt.source && next.unit === opt.unit;
     };
+    const failed = () => {
+      retryAt = now() + RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)];
+      failures++;
+    };
     const forecast = (value: unknown) => {
       const coordinates = locationCoordinates(value);
       const geo = record(value);
-      if (!current() || !coordinates || !geo) {
+      if (!current()) {
+        return;
+      }
+      if (!coordinates || !geo) {
+        failed();
         return;
       }
       const url =
@@ -196,16 +208,20 @@ export const createWeatherService = ({
         (data) => {
           const forecastData = record(data);
           const conditions = record(forecastData?.current);
+          if (!current()) {
+            return;
+          }
           if (
-            !current() ||
             !forecastData ||
             forecastData.error ||
             !conditions ||
             !finiteNumber(conditions.temperature_2m) ||
             !finiteNumber(conditions.weather_code)
           ) {
+            failed();
             return;
           }
+          failures = 0;
           reading = Object.freeze({
             temp: conditions.temperature_2m,
             code: conditions.weather_code,
@@ -232,6 +248,19 @@ export const createWeatherService = ({
       forecast(opt.geo);
     } else {
       requestJSON("https://ipapi.co/json/", forecast, automaticRequests);
+    }
+  };
+  // The TV stops timers in standby, and its network needs a moment after that. Without this, the weather
+  // stays away until the next regular refresh.
+  const catchUp = () => {
+    if (disposed || !started || automaticRequests.size || !options().fetch) {
+      return;
+    }
+    const time = now();
+    const last = lastRefresh?.at ?? reading?.at;
+    const old = last === undefined || time < last || time - last >= REFRESH_INTERVAL_MS;
+    if (old || (retryAt !== undefined && time >= retryAt)) {
+      refresh();
     }
   };
   let previousOptions = options();
@@ -341,7 +370,10 @@ export const createWeatherService = ({
       }
       unsubscribers.push(
         settings.subscribe(reconcile),
-        clock.subscribe(() => publish()),
+        clock.subscribe(() => {
+          publish();
+          catchUp();
+        }),
       );
       reconcile();
     },

@@ -4,7 +4,7 @@ import { useLayoutEffect, useState } from "preact/hooks";
 import { normalizeColour } from "../../../backgrounds/colours";
 import { gradientBackground } from "../../../backgrounds/gradients";
 import type { BackgroundOption, LauncherConfig } from "../../../contracts/launcher";
-import { useStore } from "../../../shared/hooks/useStore";
+import { useStore, useStoreSelector } from "../../../shared/hooks/useStore";
 import { useTranslation } from "../../../shared/i18n/useTranslation";
 import { ChoiceGroup } from "../../components/ChoiceGroup";
 import { SettingsField } from "../../components/SettingsField/SettingsField";
@@ -47,6 +47,7 @@ export const BackgroundSettings = ({ settings, actions, config, backgrounds: lis
   const animated = Boolean(selected?.anim) && !unavailable;
   const { view, drawer, navigation, services } = useSettingsEnvironment();
   const { category, expanded } = useStore(drawer);
+  const hasWeather = useStoreSelector(services.weather, (weather) => weather.code !== null);
   useLayoutEffect(() => {
     if (category === "wallpaper" && expanded) {
       services.backgroundWebGL.check();
@@ -112,7 +113,11 @@ export const BackgroundSettings = ({ settings, actions, config, backgrounds: lis
           }}
         />
       </SettingsField>
-      {show("photo") && <SettingsHint class={styles.hint}>{t("wallpaper.photoHint")}</SettingsHint>}
+      {show("photo") && (
+        <SettingsHint class={styles.hint} role="status">
+          {t(hasWeather ? "wallpaper.photoHint" : "wallpaper.photoNoWeather")}
+        </SettingsHint>
+      )}
       <SettingsSection title={t("wallpaper.animated")} hidden={!show("animated")}>
         {unavailable && <SettingsHint>{t("wallpaper.unavailable")}</SettingsHint>}
         <div id="bg-anim" class={styles.swatches}>

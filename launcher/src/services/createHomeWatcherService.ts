@@ -31,6 +31,8 @@ interface Dependencies {
   appId: string;
   catalog: Pick<AppCatalog, "preloadedStoreId">;
   now(): number;
+  /** Somebody just switched the TV on. For this long, a console can still turn out to have done it. */
+  onSwitchedOn?(consoleWithinMs: number): void;
   platform: HomeWatcherPlatform;
   timers: Pick<Window, "clearTimeout" | "setTimeout">;
 }
@@ -54,6 +56,7 @@ export const createHomeWatcherService = ({
   appId,
   catalog,
   now,
+  onSwitchedOn,
   platform,
   timers,
 }: Dependencies): HomeWatcherService => {
@@ -320,6 +323,9 @@ export const createHomeWatcherService = ({
       (value) => {
         if (!superseded()) {
           platform.flushDiagnostics();
+          if (path === PATHS.home && typeof value.awaitConsoleMs === "number") {
+            onSwitchedOn?.(value.awaitConsoleMs);
+          }
           done?.(value);
         }
       },

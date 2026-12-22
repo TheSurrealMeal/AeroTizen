@@ -107,5 +107,19 @@ test("the clock position setting puts the status first and the remote follows th
     await expect(page.locator("#gear")).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await expect(page.locator("#samsung-home-shortcut")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#network-shortcut")).toBeFocused();
+  });
+
+  await test.step("the network symbol says what the TV is connected to, and is skipped when it is hidden", async () => {
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(/^(Connected|Not connected|Network status)/)).toBeVisible();
+    await page.evaluate(() => AeroTizen.settings.update({ showNetwork: false }));
+    await expect(page.locator("#network-shortcut")).toHaveCount(0);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#network-shortcut")).toHaveCount(0);
+    await expect(page.locator('[data-focused="true"]').first()).toBeVisible();
   });
 });

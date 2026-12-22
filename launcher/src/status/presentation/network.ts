@@ -1,5 +1,6 @@
-import type { NetworkSnapshot } from "../../contracts/status";
+import type { NetworkSnapshot, WifiDetails } from "../../contracts/status";
 import { FIXED_NAMES } from "../../shared/fixedNames";
+import type { Translate } from "../../shared/i18n/createTranslations";
 
 const NETWORK_STATES = {
   ethernet: { symbol: "ethernet", labelKey: "network.ethernet" },
@@ -25,4 +26,28 @@ export const getNetworkPresentation = ({ kind, strength }: NetworkSnapshot) => {
     return NETWORK_STATES.wifiMedium;
   }
   return NETWORK_STATES.wifiLow;
+};
+
+const SIGNALS = {
+  wifi: "network.signalStrong",
+  wifiHigh: "network.signalMedium",
+  wifiLow: "network.signalWeak",
+} as const;
+
+/** One line about the connection, for example "Connected to Home · Strong signal · 192.168.1.20". */
+export const describeNetwork = (reading: NetworkSnapshot, { address, name }: WifiDetails, t: Translate) => {
+  if (reading.kind === "ethernet") {
+    return t("network.connectedCable");
+  }
+  if (reading.kind === "offline") {
+    return t("network.notConnected");
+  }
+  if (reading.kind === "unknown") {
+    return t("network.unavailable");
+  }
+  const { symbol } = getNetworkPresentation(reading);
+  const signal = reading.strength !== null && symbol in SIGNALS ? t(SIGNALS[symbol as keyof typeof SIGNALS]) : null;
+  return [name ? t("network.connectedTo", { name }) : t("network.connectedWifi"), signal, address]
+    .filter(Boolean)
+    .join(" · ");
 };

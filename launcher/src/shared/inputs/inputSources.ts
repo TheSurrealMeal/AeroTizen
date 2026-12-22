@@ -3,6 +3,10 @@ import type { InputSource } from "../../contracts/launcher";
 const PLACEHOLDER =
   /^(?:hdmi(?: \d+)?|ingresso(?: hdmi)?(?: \d+)?|source(?: hdmi)?(?: \d+)?|input(?: hdmi)?(?: \d+)?|sorgente(?: hdmi)?(?: \d+)?|unknown(?: device)?|unrecognized(?: device)?|unrecognised(?: device)?|dispositivo sconosciuto|sconosciuto|non riconosciuto|nessun dispositivo|no device|not connected|non collegato|disconnected)$/i;
 
+const CONSOLE = /play ?station|\bps ?[1-9]\b|xbox|nintendo|\bswitch\b|steam|game|console/i;
+
+export const isConsoleName = (name: string | undefined) => !!name && CONSOLE.test(name);
+
 export const sourceKey = (source: InputSource) => source.type + ":" + source.number;
 
 export const hasRecognizedDevice = (source: InputSource) => {

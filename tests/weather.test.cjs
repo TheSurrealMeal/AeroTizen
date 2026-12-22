@@ -874,6 +874,7 @@ const wallpaperRuntime = (h) => {
   });
   return {
     images,
+    update: photo.update,
     get scene() {
       return photo.getSnapshot();
     },
@@ -1045,8 +1046,58 @@ test("offline solar cache stays usable until its weather expiry, then falls back
   assert.equal(h.weather.getSnapshot().visible, true);
   h.advance(2 * 3600000);
   h.tick();
-  assert.equal(photo.scene, null);
   assert.equal(h.weather.getSnapshot().visible, false);
+  assert.equal(photo.scene, "night", "the next reading may be a moment away");
+  h.advance(2 * 60000);
+  photo.update();
+  assert.equal(photo.scene, null);
+});
+
+test("after a night in standby the weather is asked again at once, and soon after a failure", () => {
+  const h = harness({ settings: { weatherLocation: london } });
+  h.start();
+  h.requests[0].respond(conditions(12));
+  h.tick();
+  h.advance(19 * 60000);
+  h.tick();
+  assert.equal(h.requests.length, 1, "a fresh reading is left alone");
+  h.advance(9 * 3600000);
+  h.tick();
+  assert.equal(h.requests.length, 2);
+  h.tick();
+  assert.equal(h.requests.length, 2, "one request at a time");
+  h.requests[1].onerror();
+  for (const [wait, count] of [
+    [9000, 2],
+    [1000, 3],
+  ]) {
+    h.advance(wait);
+    h.tick();
+    assert.equal(h.requests.length, count);
+  }
+  h.requests[2].respond({ error: true });
+  h.advance(29000);
+  h.tick();
+  assert.equal(h.requests.length, 3, "each failure waits a little longer");
+  h.advance(1000);
+  h.tick();
+  h.requests[3].respond(conditions(7));
+  assert.equal(h.weather.getSnapshot().temperature, 7);
+  h.advance(5 * 60000);
+  h.tick();
+  assert.equal(h.requests.length, 4);
+});
+
+test("a failed automatic location is tried again soon", () => {
+  const h = harness();
+  h.start();
+  h.requests[0].respond({ error: true, reason: "RateLimited" }, 429);
+  h.advance(10000);
+  h.tick();
+  assert.equal(h.requests.length, 2);
+  h.requests[1].respond(london);
+  h.requests[2].respond(conditions());
+  assert.equal(h.weather.getSnapshot().city, "London");
 });
 
 test("fresh solar forecasts select sunset, daytime weather and night rather than stale is_day", () => {
@@ -1136,7 +1187,7 @@ test("weather snapshots convert matching cache data and expire without reading o
   const before = updates;
   h.tick();
   assert.equal(updates, before);
-  assert.equal(h.requests.length, 0);
+  assert.equal(h.requests.length, 1, "expired weather is asked again");
 });
 
 test("weather owns one settings and clock subscription, and reads do no network work", () => {
@@ -1209,7 +1260,7 @@ test("clock expiry notifies consumers even after a direct read; unrelated change
   assert.equal(notifications, 1);
   h.tick();
   assert.equal(notifications, 1);
-  assert.equal(h.requests.length, 0);
+  assert.equal(h.requests.length, 1);
 });
 
 test("search cancellation aborts transport; disposal cancels all work and ignores late callbacks", () => {

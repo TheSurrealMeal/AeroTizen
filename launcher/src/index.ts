@@ -89,6 +89,7 @@ const homewatch =
     appId: runtime.config.APP_ID,
     catalog: appCatalog,
     now: () => Date.now(),
+    onSwitchedOn: (ms) => runtime.inputs?.awaitConsole(ms),
     platform: createHomeWatcherPlatform(window),
     timers: window,
   });

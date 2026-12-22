@@ -4,7 +4,7 @@ import { isHdmiPort } from "../contracts/ipControl";
 import type { InputSource } from "../contracts/launcher";
 import type { SettingsStore } from "../contracts/preferences";
 import type { Translate } from "../shared/i18n/createTranslations";
-import { hasRecognizedDevice, inputRecord, sourceKey } from "../shared/inputs/inputSources";
+import { hasRecognizedDevice, inputRecord, isConsoleName, sourceKey } from "../shared/inputs/inputSources";
 import { createStore } from "../shared/state/createStore";
 import { equalRecord } from "../shared/state/equalRecord";
 
@@ -12,6 +12,8 @@ const INPUT_TIMEOUT_MS = 8_000;
 const INPUT_REFRESH_MS = 5_000;
 const RESTORE_ATTEMPTS = 4;
 const RESTORE_DELAY_MS = 1_000;
+// The TV usually switches to a console by itself, so that gets the first chance.
+const CONSOLE_DELAY_MS = 2_000;
 
 const replyRecord = (value: unknown): Readonly<Record<string, unknown>> | null =>
   value !== null && typeof value === "object" ? (value as Readonly<Record<string, unknown>>) : null;
@@ -61,6 +63,9 @@ export const createInputsService = ({
   let revision = 0;
   let learning: Promise<LearnIpControlResult> | undefined;
   let restoreTimer: number | undefined;
+  // Runs out when a console can no longer be what switched the TV on.
+  let consoleDeadline: number | undefined;
+  let consoleTimer: number | undefined;
   const alwaysVisible = (source: InputSource) =>
     source.type === "HDMI" &&
     (source.ipControl === true || settings.getSnapshot().hdmiKeepVisible[String(source.number)] === true);
@@ -262,6 +267,35 @@ export const createInputsService = ({
     }
     showEmbedded(source);
   };
+  const stopAwaitingConsole = () => {
+    for (const timer of [consoleDeadline, consoleTimer]) {
+      if (timer !== undefined) {
+        timers.clearTimeout(timer);
+      }
+    }
+    consoleDeadline = consoleTimer = undefined;
+  };
+  const consoleOn = () =>
+    store
+      .getSnapshot()
+      .sources.find(({ connected, editName, type }) => type === "HDMI" && connected && isConsoleName(editName));
+  // The TV can notice a console seconds after that console switched it on. By then the launcher is on top.
+  const noticeConsole = () => {
+    if (consoleDeadline === undefined || consoleTimer !== undefined || platform.isHidden() || !consoleOn()) {
+      return;
+    }
+    consoleTimer = timers.setTimeout(() => {
+      service.load((success) => {
+        const source = consoleOn();
+        const wanted = success && consoleDeadline !== undefined && !platform.isHidden();
+        consoleTimer = undefined;
+        if (source && wanted) {
+          stopAwaitingConsole();
+          openSource(source, ++selection);
+        }
+      });
+    }, CONSOLE_DELAY_MS);
+  };
   const unsubscribeSettings = settings.subscribe(() => publish());
   const service: InputsService = {
     canLearnIpControlInput: () => !disposed && !!platform.ipControl,
@@ -284,6 +318,14 @@ export const createInputsService = ({
       };
     },
     alwaysVisible,
+    awaitConsole(ms) {
+      if (disposed || !platform.native) {
+        return;
+      }
+      stopAwaitingConsole();
+      consoleDeadline = timers.setTimeout(stopAwaitingConsole, ms);
+      service.load();
+    },
     hasRecognizedDevice,
     isVisible,
     label,
@@ -319,6 +361,7 @@ export const createInputsService = ({
         reported = records.map(inputRecord);
         sourcesReady = true;
         publishSources();
+        noticeConsole();
         done?.(true);
       });
       if (!active) {
@@ -329,6 +372,7 @@ export const createInputsService = ({
       if (disposed || !source) {
         return;
       }
+      stopAwaitingConsole();
       const request = ++selection;
       if (source.ipControl || source.type !== "HDMI" || !platform.refreshBeforeHdmi) {
         openSource(source, request);
@@ -366,6 +410,8 @@ export const createInputsService = ({
       }
       unsubscribers = [
         platform.subscribeSources(() => service.load()),
+        // Somebody is using the launcher, so nothing may take the screen from them.
+        platform.subscribeKeys(stopAwaitingConsole),
         platform.subscribeHome(() => {
           if (store.getSnapshot().playback !== "idle") {
             service.leave();
@@ -373,6 +419,7 @@ export const createInputsService = ({
         }),
         platform.subscribeVisibility(() => {
           if (platform.isHidden()) {
+            stopAwaitingConsole();
             wasHidden = store.getSnapshot().playback !== "idle";
             return;
           }
@@ -409,6 +456,7 @@ export const createInputsService = ({
       pending?.();
       pending = undefined;
       clearTimeout();
+      stopAwaitingConsole();
       if (interval !== undefined) {
         timers.clearInterval(interval);
       }

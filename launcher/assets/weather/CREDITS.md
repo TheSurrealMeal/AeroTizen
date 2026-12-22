@@ -62,6 +62,10 @@ JPEG, quality 82, optimized Huffman tables and 4:2:0 chroma subsampling. The sce
 and framing were retained; this is a lossy size optimization, not lossless copying.
 No image-generation call was made to replace the original scenes.
 
-The nine images total 2585658 bytes, down from 4089077 bytes.
+`cloud.jpg` was regraded in 3.7.103, because sunshine on the rocks and a turquoise
+bay did not look like a cloudy day: less colour, softer light, a closed cloud cover
+and some haze at the horizon. The scene and framing are the same.
+
+The nine images total 2507094 bytes, down from 4089077 bytes.
 JPEG avoids requiring modern image codecs on older TVs. Only the selected scene
 is requested and decoded; there is no nine-image preload or crossfade.

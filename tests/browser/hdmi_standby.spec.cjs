@@ -45,6 +45,60 @@ test("selecting an HDMI input opens the Samsung viewer", async ({ page }) => {
   await expect(page.locator("body")).not.toHaveClass(/\btv\b/);
   expect(errors).toEqual([]);
 });
+test("a console that switched the TV on gets the screen, unless somebody uses the launcher", async ({ page }) => {
+  await page.route("https://**/*", (route) => route.fulfill({ body: "{}" }));
+  await page.route("http://127.0.0.1:47790/**", (route) =>
+    route.fulfill({ json: { ...watcherStatus(route.request().url()), awaitConsoleMs: 20000 } }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem("aerotizen.settings.v1", JSON.stringify({ background: "black", showWeather: false }));
+    window.hdmiCalls = [];
+    window.consoleOn = false;
+    window.tizen = {
+      application: {
+        getAppsInfo: (done) => done([]),
+        launch(id, done) {
+          window.hdmiCalls.push(id);
+          done();
+        },
+      },
+      systeminfo: {
+        getPropertyValue(name, done, fail) {
+          if (name !== "VIDEOSOURCE") return fail?.();
+          const ps5 = { type: "HDMI", number: 1, editName: "PlayStation 5" };
+          done({ connected: window.consoleOn ? [ps5] : [], disconnected: window.consoleOn ? [] : [ps5] });
+        },
+        addPropertyValueChangeListener(name, callback) {
+          window.inputsChanged = callback;
+          return 1;
+        },
+        removePropertyValueChangeListener() {},
+      },
+      tvwindow: {
+        setSource(source, done) {
+          window.hdmiCalls.push(source.type + " " + source.number);
+          done();
+        },
+      },
+    };
+  });
+  for (const pressed of [true, false]) {
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /PlayStation 5/ })).toBeVisible();
+    await page.waitForTimeout(300);
+    if (pressed) await page.keyboard.press("ArrowDown");
+    await page.evaluate(() => {
+      window.consoleOn = true;
+      window.inputsChanged();
+    });
+    if (pressed) {
+      await page.waitForTimeout(2600);
+      expect(await page.evaluate(() => window.hdmiCalls)).toEqual([]);
+    } else {
+      await expect.poll(() => page.evaluate(() => window.hdmiCalls)).toEqual(["HDMI 1", "org.tizen.tv-viewer"]);
+    }
+  }
+});
 // Flow: connected HDMI tile -> unplug/switch -> updated status or usable Home.
 async function mockInput(page, { sourceType = "HDMI" } = {}) {
   await page.route("https://**/*", (route) => route.fulfill({ body: "{}" }));

@@ -224,7 +224,19 @@ function harness(options = {}) {
             return;
           }
           if (options.launchMs) {
-            timer(() => (id === SELF ? show(SELF) : show(options.storeIds?.[id])), options.launchMs, 0);
+            timer(
+              () => {
+                if (id === SELF) show(SELF);
+                else show(options.storeIds?.[id]);
+                if (options.launchReplies) {
+                  control("/home"); // the launcher's page says so as soon as it is on screen
+                  success?.();
+                }
+              },
+              options.launchMs,
+              0,
+            );
+            if (options.launchReplies) return;
           } else if (!options.misreportsLauncher) statuses.set(SELF, { running: true, visible: true });
           if (success) success();
         },
@@ -309,6 +321,8 @@ function harness(options = {}) {
     hold(id) {
       held.add("/api/v2/applications/" + encodeURIComponent(id));
     },
+    holdPath: (path) => held.add(path),
+    releasePath: (path) => held.delete(path),
     release(id) {
       held.delete("/api/v2/applications/" + encodeURIComponent(id));
     },
@@ -1644,41 +1658,131 @@ function asleep(options = {}) {
 }
 const SLOW_APPS = Array.from({ length: 30 }, (_, index) => String(3202000000001 + index));
 
-test("the launcher is back within seconds of standby, also on a TV that is slow to wake up", () => {
-  for (const { inMemory, blocks, limit } of [
-    { inMemory: false, blocks: true, limit: 5000 },
-    { inMemory: false, blocks: false, limit: 5000 },
-    { inMemory: true, blocks: true, limit: 6500 },
+test("the launcher opens as soon as the TV is on and no console is, also on a TV that is slow to wake up", () => {
+  for (const { inMemory, starting, silent, blocks } of [
+    { blocks: true },
+    { blocks: false },
+    { blocks: true, inMemory: true },
+    { blocks: true, starting: true }, // Samsung starts apps of its own in the background
+    { blocks: false, silent: true },
   ]) {
     const h = asleep({ inMemory });
     h.setInputTime(2200, blocks);
+    if (starting) h.statuses.set(YOUTUBE, { running: true, visible: false });
+    if (silent) h.hold(NETFLIX);
     const wokeAt = h.now();
     h.advance(20000);
     assert.equal(h.launches.length, 2);
     const took = h.launches[1].at - wokeAt;
-    assert.ok(took <= limit, `${took} ms, app in memory: ${inMemory}, blocking: ${blocks}`);
+    assert.ok(took <= 3000, `${took} ms, ${JSON.stringify({ inMemory, starting, silent, blocks })}`);
     const asked = h.requests.filter((item) => item.options.path.includes("/32020000000"));
     assert.equal(asked.filter((item) => item.replied).length, 0, "apps that cannot open by themselves can wait");
   }
 });
 
-test("an app opened with its button while the TV is off keeps the screen", () => {
-  const running = asleep({ inMemory: true });
-  running.advance(3000);
-  running.show(NETFLIX);
-  running.advance(60000);
-  assert.equal(running.launches.length, 1);
-  assert.equal(running.state().watched, NETFLIX);
+test("a question about the power that gets no answer just after standby is asked again", () => {
+  const h = asleep();
+  h.setInputTime(100, false);
+  h.setAnswerTime(0);
+  h.holdPath("/api/v2/");
+  const wokeAt = h.now();
+  h.advance(1000);
+  assert.equal(h.launches.length, 1);
+  h.releasePath("/api/v2/");
+  h.advance(1500);
+  assert.equal(h.launches.length, 2);
+  assert.ok(h.launches[1].at - wokeAt < 2000);
+  const { history } = h.state().guard;
+  assert.ok(history.some(({ detail }) => /the TV says it is on, question 2 took/.test(detail)));
+});
 
-  const starting = asleep();
-  starting.advance(500);
-  starting.statuses.set(NETFLIX, { running: true, visible: false });
-  starting.advance(4000);
-  assert.equal(starting.launches.length, 1, "it is still loading");
-  starting.show(NETFLIX);
-  starting.advance(60000);
-  assert.equal(starting.launches.length, 1);
-  assert.equal(starting.state().watched, NETFLIX);
+test("the TV's own screen coming up over the launcher just after switch-on is answered at once", () => {
+  const h = asleep();
+  h.advance(4000);
+  assert.equal(h.launches.length, 2);
+  h.control("/home");
+  h.advance(1000);
+  h.requests.length = 0;
+  h.setAnswerTime(400);
+  h.setInputTime(300, false);
+  const coveredAt = h.now();
+  h.show();
+  h.control("/hidden");
+  h.advance(3500);
+  assert.equal(h.launches.length, 3);
+  assert.ok(h.launches[2].at - coveredAt < 3000, `${h.launches[2].at - coveredAt} ms`);
+  const asked = h.requests.filter((item) => item.options.path.includes("/32020000000"));
+  assert.equal(asked.length, 0, "a TV that is still waking up is asked little");
+});
+
+test("an app opened with its button right after switch-on is not covered while it loads", () => {
+  const h = asleep();
+  h.advance(4000);
+  h.control("/home");
+  h.setAnswerTime(300);
+  h.setInputTime(300, false);
+  h.advance(1000);
+  h.show();
+  h.control("/hidden");
+  h.statuses.set(NETFLIX, { running: true, visible: false });
+  h.advance(3500);
+  assert.equal(h.launches.length, 2, "it is still loading");
+  h.show(NETFLIX);
+  h.advance(60000);
+  assert.equal(h.launches.length, 2);
+  assert.equal(h.state().watched, NETFLIX);
+});
+
+test("the launcher is not opened again while the TV is still opening it", () => {
+  const h = asleep({ launchMs: 6000, launchReplies: true });
+  h.advance(8000);
+  assert.equal(h.launches.length, 2, "a second opening could cover an app that somebody opened meanwhile");
+  h.advance(60000);
+  assert.equal(h.launches.length, 2);
+  assert.equal(h.statuses.get(SELF).visible, true);
+});
+
+test("the launcher page hears how long a console may still turn out to have switched the TV on", () => {
+  const h = asleep();
+  assert.equal(h.control("/home").awaitConsoleMs, null);
+  const woken = asleep();
+  woken.advance(5000);
+  const { awaitConsoleMs } = woken.control("/home");
+  assert.ok(awaitConsoleMs > 25000 && awaitConsoleMs < 30000, String(awaitConsoleMs));
+  woken.control("/watch?id=" + NETFLIX);
+  assert.equal(woken.control("/home").awaitConsoleMs, null, "somebody is using the launcher");
+  const later = asleep();
+  later.advance(33000);
+  assert.equal(later.control("/home").awaitConsoleMs, null);
+});
+
+test("on a TV that an app button does switch on, the app keeps the screen or gets it back", () => {
+  const early = asleep();
+  early.advance(1000);
+  early.show(NETFLIX);
+  early.advance(60000);
+  assert.equal(early.launches.length, 1);
+  assert.equal(early.state().watched, NETFLIX);
+
+  const late = asleep({ inMemory: true });
+  late.advance(4000);
+  assert.equal(late.launches.length, 2);
+  late.show(NETFLIX);
+  late.advance(60000);
+  assert.equal(late.launches.length, 2);
+  assert.equal(late.state().watched, NETFLIX);
+
+  const covered = asleep({ launchMs: 1500, storeIds: { "org.tizen.netflix-app": NETFLIX } });
+  covered.setAnswerTime(100);
+  covered.advance(2600);
+  assert.equal(covered.launches.length, 2);
+  covered.show(NETFLIX);
+  covered.advance(6000);
+  assert.deepEqual(
+    covered.launches.slice(1).map(({ id }) => id),
+    [SELF, "org.tizen.netflix-app"],
+  );
+  assert.equal(covered.state().watched, NETFLIX);
 });
 
 test("a console that wakes the TV keeps the screen, however long the TV takes to list its inputs", () => {

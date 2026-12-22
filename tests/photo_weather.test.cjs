@@ -24,6 +24,7 @@ function setup(initiallyEnabled = true, reading = day(0, Date.parse("2026-10-28T
   let id = 0,
     enabled = initiallyEnabled,
     watching = false;
+  let clock = Date.parse("2026-10-28T12:00Z");
   const doc = {
     hidden: false,
     addEventListener(name, fn) {
@@ -44,7 +45,7 @@ function setup(initiallyEnabled = true, reading = day(0, Date.parse("2026-10-28T
   };
   const photo = createWeatherPhoto(weather, () => enabled && !watching, {
     document: doc,
-    Date: { now: () => Date.parse("2026-10-28T12:00Z") },
+    Date: { now: () => clock },
     Image: function () {
       images.push(this);
     },
@@ -68,6 +69,9 @@ function setup(initiallyEnabled = true, reading = day(0, Date.parse("2026-10-28T
     images,
     setReading(value) {
       reading = value;
+    },
+    advance(ms) {
+      clock += ms;
     },
     setEnabled(value) {
       enabled = value;
@@ -195,14 +199,45 @@ test("a failed image is never published or requested again for the same reading"
   h.photo.update();
   assert.equal(h.images.length, 1);
 });
-test("expired or changed-location reading removes previous scene", () => {
+test("the last photo stays for two minutes while the next reading is on its way", () => {
   const h = setup();
   h.photo.update();
   h.images[0].onload();
   h.setReading(null);
   h.publish();
+  h.advance(119000);
+  h.publish();
+  assert.equal(h.scene, "sun");
+  h.advance(1000);
+  h.publish();
   assert.equal(h.scene, null);
   assert.deepEqual(h.displayed, ["sun", null]);
+});
+test("after standby the old photo is replaced without showing the wallpaper in between", () => {
+  const h = setup();
+  h.photo.update();
+  h.images[0].onload();
+  h.doc.hidden = true;
+  h.events.visibilitychange();
+  h.setReading(null);
+  h.advance(4 * 3600000);
+  h.doc.hidden = false;
+  h.events.visibilitychange();
+  assert.equal(h.scene, "sun");
+  h.setReading(day(61, Date.parse("2026-10-28T16:00Z")));
+  h.publish();
+  h.images[1].onload();
+  assert.deepEqual(h.displayed, ["sun", "rain"]);
+});
+test("switching the weather photo off clears it at once", () => {
+  const h = setup();
+  h.photo.update();
+  h.images[0].onload();
+  h.setReading(null);
+  h.publish();
+  h.setEnabled(false);
+  h.photo.update();
+  assert.equal(h.scene, null);
 });
 test("only one visible enabled timer; hidden pending loads are discarded and resumed", () => {
   const h = setup();

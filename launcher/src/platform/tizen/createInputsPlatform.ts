@@ -37,9 +37,9 @@ interface InputsHost {
   };
   clearTimeout?(id: number): void;
   document: {
-    addEventListener(type: string, listener: () => void): void;
+    addEventListener(type: string, listener: () => void, capture?: boolean): void;
     readonly hidden: boolean;
-    removeEventListener(type: string, listener: () => void): void;
+    removeEventListener(type: string, listener: () => void, capture?: boolean): void;
   };
   removeEventListener(type: string, listener: () => void): void;
   setTimeout?(callback: () => void, timeoutMs: number): number;
@@ -225,6 +225,10 @@ export const createInputsPlatform = (host: InputsHost): InputsPlatform => {
     subscribeVisibility(listener) {
       host.document.addEventListener("visibilitychange", listener);
       return () => host.document.removeEventListener("visibilitychange", listener);
+    },
+    subscribeKeys(listener) {
+      host.document.addEventListener("keydown", listener, true);
+      return () => host.document.removeEventListener("keydown", listener, true);
     },
     subscribeHome(listener) {
       const appcontrol = () => {

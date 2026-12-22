@@ -35,7 +35,7 @@ export interface LauncherRuntime {
   settings: SettingsService;
   settingsUi?: SettingsBridge;
   tizen?: (AppsTizen & HomeWatcherTizen & InputsTizen & StremioTizen & NativeNavigationTizen) | null;
-  toast(message: string): void;
+  toast(message: string, durationMs?: number): void;
   translate: Translate;
   weather: WeatherService;
 }

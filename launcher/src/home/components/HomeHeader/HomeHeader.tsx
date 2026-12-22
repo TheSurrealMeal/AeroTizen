@@ -5,6 +5,7 @@ import { useTranslation } from "../../../shared/i18n/useTranslation";
 import { Icon } from "../../../shared/icons/Icon/Icon";
 import { HeaderStatus } from "../../../status/HeaderStatus/HeaderStatus";
 import { NetworkStatus } from "../../../status/NetworkStatus/NetworkStatus";
+import { NETWORK_KEY } from "../../homeControls";
 import type { HomeEnvironment } from "../../types";
 import { HeaderFocusIndicator } from "../HeaderFocusIndicator/HeaderFocusIndicator";
 import { HomeControl } from "../HomeControl/HomeControl";
@@ -48,7 +49,19 @@ export const HomeHeader = ({ env }: { env: HomeEnvironment }) => {
         >
           <Icon icon={House} />
         </HomeControl>
-        <NetworkStatus status={env.status} />
+        {settings.showNetwork ? (
+          <HomeControl
+            env={env}
+            id="network-shortcut"
+            controlKey={NETWORK_KEY}
+            className={styles.shortcut + " " + styles.nativeShortcut + " " + styles.network}
+            title={t("network.show")}
+          >
+            <NetworkStatus status={env.status} />
+          </HomeControl>
+        ) : (
+          <NetworkStatus status={env.status} />
+        )}
       </div>
       <nav class={styles.tabs} data-header-tabs aria-label={t("home.views")}>
         <HeaderFocusIndicator env={env} group="tabs" theme={settings.theme} />

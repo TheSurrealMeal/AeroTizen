@@ -61,12 +61,21 @@ export interface NetworkSnapshot {
 
 export type NetworkReading = Readonly<Omit<NetworkSnapshot, "visible">>;
 
+/** What the TV says about the Wi-Fi network that it uses, or null where it does not say. */
+export interface WifiDetails {
+  readonly address: string | null;
+  readonly name: string | null;
+}
+
 export interface NetworkPlatform {
   read(done: (reading: NetworkReading) => void): () => void;
+  readWifi(done: (details: WifiDetails) => void): void;
   subscribe(listener: () => void): () => void;
 }
 
 export interface NetworkService extends Store<NetworkSnapshot> {
+  /** Asks for the network's name only when somebody wants to know. */
+  describeWifi(done: (details: WifiDetails) => void): void;
   dispose(): void;
   refresh(): void;
   start(): void;

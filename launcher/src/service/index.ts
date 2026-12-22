@@ -245,12 +245,16 @@ const BOOT_SESSION_RETRY_MS = 250;
 const RECENT_BOOT_SECONDS = 180; // a service started later than this after power-on was restarted by the TV
 const WAKE_GAP_MS = 10000; // the TV suspends the service in standby, so its timers stop
 const WAKE_LOOK_DELAY_MS = 800;
-const WAKE_RUNNING_DELAY_MS = 3500; // by then, an app that was still in memory is on screen if its button woke the TV
-const WAKE_PATIENCE_MS = 10000; // how long missing answers hold the launcher back after standby
+const WAKE_PATIENCE_MS = 10000; // how long missing answers count as "wait a moment" just after standby
 const COLD_PATIENCE_MS = 15000; // and after a power-on, when every app is asked about
 const WAKE_RETRY_MS = 300;
 const WAKE_INPUTS_AGE_MS = 5000;
-const WAKE_POWER_POLL_MS = 1000;
+const WAKE_INPUTS_DELAY_MS = 60;
+const WAKE_POWER_POLL_MS = 1000; // a question from the first second can stay unanswered, so another one follows
+const WAKE_POWER_OFF_POLL_MS = 400;
+const WAKE_SETTLE_MS = 8000; // the TV's own start screen can come up over the launcher for about this long
+const WAKING_BASELINE_MS = 15000; // reading the inputs holds up a TV that is still waking up
+const HANDOVER_MS = 30000; // the TV can take this long to notice the console that switched it on
 const WAKING_MS = 20000; // the TV answers slowly for about this long after standby
 const WAKING_REPLY_MS = 3000;
 const GIVE_BACK_MS = 5000; // an app opened while the launcher was on its way gets the screen back within this
@@ -279,8 +283,8 @@ const STORE_VISIBILITY_PLATFORM = 10; // from Tizen 10 on, the local API knows s
 const STORE_ID = /^\d{8,}$/;
 const HDMI_INPUT = /^HDMI:\d{1,3}$/;
 const LIVE_TV_INPUT = "TV";
-// These have a button on Samsung's remotes, which works in any app and also switches the TV on. The TV reports
-// them under their store ID and opens them under the other one.
+// These have a button on Samsung's remotes, which works in any app. It does not switch every TV on: a U8000H from
+// 2026 ignores it in standby. The TV reports them under their store ID and opens them under the other one.
 const REMOTE_BUTTON_APPS: Readonly<Record<string, string | undefined>> = {
   "3201907018807": "org.tizen.netflix-app",
   "3201910019365": "org.tizen.primevideo",
@@ -293,6 +297,7 @@ const TV_ON = "TV switched on";
 const API_REQUEST_TIMEOUT_MS = 1500;
 const MAX_API_REPLY_CHARACTERS = 65536;
 const LAUNCH_COOLDOWN_MS = 2000;
+const LAUNCH_PATIENCE_MS = 8000; // how long the TV can take to say that the launcher opened
 const COLD_LAUNCH_MS = 8000; // after a power-on the launcher has to start first, on a TV that is still busy
 const ART_FRESH_TIMEOUT_MS = 2500; // longest a fresh Art Mode read waits for its reply (see createArtMode)
 const SCAN_WATCHDOG_MS = 5000; // three questions in a row, each with its own API_REQUEST_TIMEOUT_MS
@@ -373,12 +378,18 @@ let lookAgainAt = 0;
 // When the TV came back from standby, until the launcher is back or something else has the screen.
 let wokeAt = 0;
 let wakingUntil = 0;
+// When somebody last switched the TV on after standby, until an app or a device is opened.
+let switchedOnAt = 0;
+// The TV's own start screen comes up over the launcher once at most. After that, it is something else.
+let ownScreenSeen = false;
 let watchedBeforeStandby: string | null = null;
 // The TV was switched on without this service, so somebody can have opened any app before it started.
 let coldStart = false;
 // The apps that it has not asked about since then.
 let unasked: readonly string[] = [];
 let coldLaunchAt = 0;
+// When the launcher was last opened, until the TV says that it did so or that it could not.
+let launchingSince = 0;
 let giveBackNumber = 0;
 let watchedSince = 0;
 // Started as the watched app went off screen, so somebody opened it with its button on the remote.
@@ -728,6 +739,10 @@ function isWaking() {
 function replyMs() {
   return isWaking() ? WAKING_REPLY_MS : API_REQUEST_TIMEOUT_MS;
 }
+// The first seconds after somebody switched the TV on.
+function isSettling() {
+  return canLookQuickly() && Date.now() - switchedOnAt < WAKE_SETTLE_MS;
+}
 function get(path: string, cb: (value: ApiReply | null, unavailable: boolean) => void): () => void {
   let settled = false;
   let req: ClientRequest | null = null;
@@ -1008,7 +1023,9 @@ function launchNow(why: string) {
     return;
   }
   const startingUp = !shownSinceReturn && Date.now() - coldLaunchAt < COLD_LAUNCH_MS;
-  if (startingUp || Date.now() - state.lastLaunch < LAUNCH_COOLDOWN_MS) {
+  // A second launch that comes in late can cover an app that somebody opened meanwhile.
+  const launching = Date.now() - launchingSince < LAUNCH_PATIENCE_MS;
+  if (startingUp || launching || Date.now() - state.lastLaunch < LAUNCH_COOLDOWN_MS) {
     return;
   }
   commitLaunch(why);
@@ -1026,7 +1043,9 @@ function commitLaunch(why: string) {
   state.guard.launchCalls += 1;
   shownSinceReturn = false;
   record("launch", why, LAUNCH_EVENTS[why]);
+  launchingSince = state.lastLaunch;
   function refused(e: unknown) {
+    launchingSince = 0;
     record("refused", "the TV refused to open the launcher: " + errorMessage(e), {
       name: "app.launch_failed",
       data: { action: "home", app_id: SELF, error: object(e)?.name, message: errorMessage(e) },
@@ -1037,6 +1056,8 @@ function commitLaunch(why: string) {
     tizen.application.launch(
       SELF,
       function () {
+        launchingSince = 0;
+        state.lastLaunch = Date.now(); // what the TV said about the screen until now is out of date
         state.last = "relaunched: " + why;
         diagnostics.record("app.launch_accepted", { action: "home", app_id: SELF });
       },
@@ -1145,6 +1166,9 @@ function appsAfterStandby() {
     }),
   );
 }
+function afterStandby(): SnapshotOptions {
+  return { ids: appsAfterStandby(), limitMs: WAKING_REPLY_MS, parallel: MAX_PARALLEL_AFTER_STANDBY };
+}
 // Come back to the launcher, unless an app or a device has taken the screen or the TV is off. The last
 // scan can be seconds old on a busy TV, so apps that are running get one more look.
 function reclaim(why: string, done: () => void, launch: (why: string) => void = launchSelf) {
@@ -1166,7 +1190,7 @@ function reclaim(why: string, done: () => void, launch: (why: string) => void = 
         block("TV power state unavailable or not on");
         state.standby = true;
         wake();
-        lookAgainAt = Date.now() + STANDBY_POLL_MS;
+        lookAgainAt = Date.now() + WAKE_POWER_POLL_MS;
       } else if (!apps) {
         comeBack(why, launch, launcherCovered, inputOnScreen(launcherCovered, homeOpen));
       } else if (!standAside(apps, state.watched, true) && (homeOpen || !isUndecided(apps, coveredSince))) {
@@ -1256,12 +1280,11 @@ function wake(everyApp: readonly string[] = []) {
   unasked = everyApp;
   wokeAt = Date.now();
   wakingUntil = wokeAt + WAKING_MS;
-  // Its button may have switched the TV on. An app that has to start first gives itself away, because it runs.
-  const inMemory = state.apps.some(function (id) {
-    return hasRemoteButton(id) && !!state.running[id];
-  });
-  bootUntil = wokeAt + (inMemory ? WAKE_RUNNING_DELAY_MS : WAKE_LOOK_DELAY_MS);
-  inputs.refresh(function () {}, WAKING_REPLY_MS);
+  bootUntil = 0;
+  if (coldStart) {
+    bootUntil = wokeAt + WAKE_LOOK_DELAY_MS;
+    inputs.refresh(function () {}, WAKING_REPLY_MS);
+  }
 }
 // The TV starts this service up to a minute after a power-on. People do not wait for that.
 function wakeAfterPowerOn() {
@@ -1273,6 +1296,11 @@ function wakeAfterPowerOn() {
 }
 function stopWaking() {
   wokeAt = 0;
+}
+// For the launcher page: how much longer a console that switched the TV on can take to show itself.
+function awaitConsoleMs() {
+  const left = switchedOnAt + HANDOVER_MS - Date.now();
+  return switchedOnAt && left > 0 ? left : null;
 }
 // Nothing may open while the TV is off, so only its power counts until it is on.
 function waitForPower() {
@@ -1294,18 +1322,175 @@ function waitForPower() {
     if (powerStateOf(info) === "on") {
       state.standby = false;
       wake();
+      openAfterStandby("on");
     } else {
       lookAgainAt = Date.now() + (isWaking() ? WAKE_POWER_POLL_MS : STANDBY_POLL_MS);
     }
   });
 }
-// After standby the TV shows its last channel, adverts included, until the launcher is back. It also answers
-// slowly then. So this asks everything at once, and only about what somebody can have opened meanwhile.
-function returnAfterStandby() {
-  if (state.standby) {
-    waitForPower();
-    return;
+// The TV starts apps of its own as it wakes up. Which ones and when is only known from logs like this.
+function noteBackgroundApps(apps: AppSnapshot) {
+  Object.keys(apps.running).forEach(function (id) {
+    if (apps.running[id] && id !== apps.visible) {
+      const forMs = Date.now() - (runningSince[id] || Date.now());
+      record("wake", id + " runs in the background", {
+        name: "watcher.checking",
+        data: {
+          action: "watch",
+          app_id: id,
+          status: "unconfirmed",
+          line: Object.keys(REMOTE_BUTTON_APPS).indexOf(id) + 1,
+          code: Math.min(forMs, WAKING_MS),
+        },
+      });
+    }
+  });
+}
+// After standby the TV shows its own screen, adverts included, until the launcher is back, and it answers slowly.
+// Only two answers are worth waiting for: that somebody switched it on, and that no console did. What is on screen
+// counts if the TV says so by then. An app that is opened later comes up over the launcher anyway.
+function openAfterStandby(known?: "on") {
+  const epoch = state.epoch;
+  const number = ++scanNumber;
+  const startedAt = Date.now();
+  const aborts: (() => void)[] = [];
+  const apps: AppSnapshot = { answered: {}, running: {}, visible: null, complete: true };
+  let finished = false;
+  let launcher: AppStatus | null = null;
+  let power: unknown = known;
+  let questions = 0;
+  let inputsRead = false;
+  let nextQuestion: ServiceTimer | undefined;
+  // A moment later, because this call can hold up the process for seconds just after standby. By then the
+  // questions below are on their way.
+  const inputsTimer = setTimeout(readInputs, WAKE_INPUTS_DELAY_MS);
+  function finish() {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    clearTimeout(nextQuestion);
+    clearTimeout(inputsTimer);
+    aborts.forEach(function (abort) {
+      abort();
+    });
+    if (abortScan === finish) {
+      abortScan = null;
+    }
+    if (number === scanNumber) {
+      busy = false;
+    }
   }
+  function askPower() {
+    if (finished || power === "on") {
+      return;
+    }
+    if (Date.now() - startedAt >= WAKE_PATIENCE_MS) {
+      finish(); // the next poll starts again
+      return;
+    }
+    const question = ++questions;
+    const askedAt = Date.now();
+    aborts.push(
+      get(SAMSUNG_INFO_PATH, function (info) {
+        if (finished || power === "on") {
+          return;
+        }
+        if (!info) {
+          clearTimeout(nextQuestion);
+          nextQuestion = setTimeout(askPower, WAKE_RETRY_MS);
+          return;
+        }
+        power = powerStateOf(info);
+        if (power === "on") {
+          const tookMs = Date.now() - askedAt;
+          record("wake", "the TV says it is on, question " + question + " took " + tookMs + " ms", {
+            name: "watcher.checking",
+            data: { action: "status", status: "ok", line: question, code: tookMs },
+          });
+          if (inputs.age() >= WAKE_INPUTS_AGE_MS && inputsRead) {
+            readInputs(); // the TV was awake for a while before somebody switched it on
+          }
+        }
+        decide();
+      }),
+    );
+    nextQuestion = setTimeout(askPower, power === undefined ? WAKE_POWER_POLL_MS : WAKE_POWER_OFF_POLL_MS);
+  }
+  function readInputs() {
+    inputsRead = inputs.isAnyOn() !== null && inputs.age() < WAKE_INPUTS_AGE_MS;
+    if (inputsRead) {
+      decide();
+      return;
+    }
+    const askedAt = Date.now();
+    inputs.refresh(function () {
+      if (finished) {
+        return;
+      }
+      const tookMs = Date.now() - askedAt;
+      record("wake", "reading the inputs took " + tookMs + " ms", {
+        name: "watcher.checking",
+        data: { action: "hdmi", status: inputs.isAnyOn() === null ? "failed" : "ok", code: tookMs },
+      });
+      inputsRead = true;
+      decide();
+    }, WAKING_REPLY_MS);
+  }
+  function decide() {
+    if (finished || power === undefined) {
+      return;
+    }
+    if (power !== "on") {
+      // The TV also wakes up for itself. Nothing may open until somebody switches it on.
+      block("TV power state unavailable or not on");
+      state.standby = true;
+      return;
+    }
+    state.standby = false;
+    if (!inputsRead) {
+      return;
+    }
+    finish();
+    if (epoch !== state.epoch || !watcherEnabled() || state.leaving) {
+      return;
+    }
+    switchedOnAt = Date.now();
+    ownScreenSeen = false;
+    noteBackgroundApps(apps);
+    if (launcher?.visible || standAside(apps, null, true)) {
+      stopWaking();
+      return;
+    }
+    state.watchAt = switchedOnAt;
+    state.snapAt = switchedOnAt;
+    comeBack(TV_ON, launchNow, true, inputOnScreen(true, null));
+  }
+  busy = true;
+  abortScan = finish;
+  askPower();
+  aborts.push(
+    appStatus(SELF, function (me, unavailable) {
+      launcher = launcherView.judge(me, unavailable);
+    }),
+  );
+  appsAfterStandby().forEach(function (id) {
+    if (unknownIds[id]) {
+      return;
+    }
+    aborts.push(
+      appStatus(id, function (status) {
+        if (status) {
+          noteStatus(id, status);
+          apps.running[id] = status.running;
+          apps.visible = status.visible ? id : apps.visible;
+        }
+      }),
+    );
+  });
+}
+// The TV starts this service up to a minute after a power-on, so any app can be on screen or on its way by then.
+function openAfterPowerOn() {
   const epoch = state.epoch;
   const number = ++scanNumber;
   const ids = appsAfterStandby();
@@ -1342,7 +1527,7 @@ function returnAfterStandby() {
   }
   function decide(result: AppSnapshot) {
     if (power !== "on") {
-      // Without an answer it is asked again. Otherwise the TV only woke up for itself.
+      // Without an answer it is asked again.
       if (power !== undefined) {
         block("TV power state unavailable or not on");
         state.standby = true;
@@ -1350,8 +1535,8 @@ function returnAfterStandby() {
       lookAgainAt = Date.now() + WAKE_RETRY_MS;
       return;
     }
-    // After a power-on the launcher is only there once its page has said so, whatever the TV says.
-    if ((launcher?.visible && (!coldStart || launcherReported)) || standAside(result, null, true)) {
+    // The launcher is only there once its page has said so, whatever the TV says.
+    if ((launcher?.visible && launcherReported) || standAside(result, null, true)) {
       stopWaking();
       return;
     }
@@ -1361,7 +1546,7 @@ function returnAfterStandby() {
     });
     // Asked again as a whole: an answer from a few seconds ago says little about now.
     const unsure = !!startingApp(result, ids) || !result.complete || everyApp;
-    if (unsure && Date.now() - wokeAt < (coldStart ? COLD_PATIENCE_MS : WAKE_PATIENCE_MS)) {
+    if (unsure && Date.now() - wokeAt < COLD_PATIENCE_MS) {
       lookAgainAt = everyApp ? 0 : Date.now() + WAKE_RETRY_MS;
       return;
     }
@@ -1391,7 +1576,7 @@ function returnAfterStandby() {
   if (inputs.isAnyOn() !== null && inputs.age() < WAKE_INPUTS_AGE_MS) {
     answered();
   } else {
-    // Last, because this call can hold up the process for seconds just after standby.
+    // Last, because this call can hold up the process for seconds.
     inputs.refresh(answered, WAKING_REPLY_MS);
   }
 }
@@ -1611,6 +1796,7 @@ function restartTimers() {
   lookAgainAt = 0;
   returns = [];
   state.lastLaunch = 0;
+  launchingSince = 0;
   resetHiddenTiming();
 }
 // Timers stop while the TV is suspended in standby. What was on screen before says little about now.
@@ -1776,10 +1962,16 @@ function tick() {
     return;
   }
   if (wokeAt) {
-    returnAfterStandby();
+    if (state.standby) {
+      waitForPower();
+    } else if (coldStart) {
+      openAfterPowerOn();
+    } else {
+      openAfterStandby();
+    }
     return;
   }
-  if (inputs.age() >= INPUT_BASELINE_MS) {
+  if (inputs.age() >= (isWaking() ? WAKING_BASELINE_MS : INPUT_BASELINE_MS)) {
     // A later reading can then tell which device has only just come on.
     inputs.refresh(function () {});
   }
@@ -1926,12 +2118,16 @@ function tick() {
             done();
             return;
           }
-          scan(function (result) {
-            if (valid() && (result.complete || !isFrame())) {
-              state.running = result.running;
-            }
-            done();
-          });
+          const few = isSettling();
+          scan(
+            function (result) {
+              if (valid() && (result.complete || !isFrame())) {
+                state.running = few ? Object.assign({}, state.running, result.running) : result.running;
+              }
+              done();
+            },
+            few ? afterStandby() : undefined,
+          );
         });
       } else {
         done();
@@ -1942,7 +2138,8 @@ function tick() {
       state.hiddenSince = now;
     }
     state.selfVisible = false;
-    const settling = now - state.hiddenSince < hiddenGrace() || now - state.watchAt < APP_GRACE_MS;
+    const byOwnScreen = isSettling() && shownSinceReturn && !ownScreenSeen;
+    const settling = now - state.hiddenSince < hiddenGrace() || (now - state.watchAt < APP_GRACE_MS && !byOwnScreen);
     // Frame waits out the grace period even for a watched app; other TVs check it at once.
     if (settling && isFrame()) {
       done();
@@ -2014,47 +2211,50 @@ function tick() {
       return;
     }
     const scanAt = Date.now();
-    const stillSlow = isWaking() && canLookQuickly();
-    scan(
-      function (result) {
-        if (!valid()) {
-          done();
-          return;
-        }
-        // A failed status reads as "not running" except on Frame TVs, where any gap blocks a
-        // relaunch. The TV's API can stall for seconds while Samsung Home loads.
-        const undecided = isUndecided(result, state.hiddenSince);
-        const covered = (result.complete || !isFrame()) && !undecided && !standAside(result);
-        // Scans that hit their deadline are logged by snapshot() as scan-timeout.
-        const tookMs = Date.now() - scanAt;
-        if (!result.timedOut && tookMs >= SLOW_SCAN_MS) {
-          record("slow-scan", "app inventory took " + tookMs + " ms" + (result.complete ? "" : ", incomplete"), {
-            name: "watcher.checking",
-            data: {
-              action: "list",
-              status: result.complete ? "ok" : "failed",
-              code: tookMs,
-              column: state.apps.length,
-            },
-          });
-        }
-        if (covered) {
-          reclaim("covered without an app", done);
-        } else if (undecided) {
-          lookAgainAt = result.complete ? Date.now() + APP_START_POLL_MS : 0;
-          homeSignal.look(function (homeOpen) {
-            if (homeOpen && valid()) {
-              reclaim("covered without an app", done);
-            } else {
-              done();
-            }
-          });
-        } else {
-          done();
-        }
-      },
-      stillSlow ? { ids: likelyApps(""), limitMs: WAKE_PATIENCE_MS, parallel: MAX_PARALLEL_AFTER_STANDBY } : undefined,
-    );
+    let options: SnapshotOptions | undefined;
+    if (byOwnScreen) {
+      options = afterStandby();
+    } else if (isWaking() && canLookQuickly()) {
+      options = { ids: likelyApps(""), limitMs: WAKE_PATIENCE_MS, parallel: MAX_PARALLEL_AFTER_STANDBY };
+    }
+    scan(function (result) {
+      if (!valid()) {
+        done();
+        return;
+      }
+      // A failed status reads as "not running" except on Frame TVs, where any gap blocks a
+      // relaunch. The TV's API can stall for seconds while Samsung Home loads.
+      const undecided = isUndecided(result, state.hiddenSince);
+      const covered = (result.complete || !isFrame()) && !undecided && !standAside(result);
+      // Scans that hit their deadline are logged by snapshot() as scan-timeout.
+      const tookMs = Date.now() - scanAt;
+      if (!result.timedOut && tookMs >= SLOW_SCAN_MS) {
+        record("slow-scan", "app inventory took " + tookMs + " ms" + (result.complete ? "" : ", incomplete"), {
+          name: "watcher.checking",
+          data: {
+            action: "list",
+            status: result.complete ? "ok" : "failed",
+            code: tookMs,
+            column: state.apps.length,
+          },
+        });
+      }
+      if (covered) {
+        ownScreenSeen = ownScreenSeen || byOwnScreen;
+        reclaim("covered without an app", done);
+      } else if (undecided) {
+        lookAgainAt = result.complete ? Date.now() + APP_START_POLL_MS : 0;
+        homeSignal.look(function (homeOpen) {
+          if (homeOpen && valid()) {
+            reclaim("covered without an app", done);
+          } else {
+            done();
+          }
+        });
+      } else {
+        done();
+      }
+    }, options);
   }
   const app = state.watched;
   if (!app || !state.seen || state.watchedHiddenSince || isFrame()) {
@@ -2389,6 +2589,7 @@ export const onStart = () => {
       stopWaking();
       if (pathname !== "/home") {
         giveBackNumber += 1;
+        switchedOnAt = 0;
       }
     }
     if (PAGE_REPORTS[pathname] !== undefined) {
@@ -2440,7 +2641,11 @@ export const onStart = () => {
       state.leaving = false;
       resetTracking();
     }
-    const response = Object.assign({}, state, { art: art.getState(), homeControl: homeMode.read() });
+    const response = Object.assign({}, state, {
+      art: art.getState(),
+      homeControl: homeMode.read(),
+      awaitConsoleMs: awaitConsoleMs(),
+    });
     res.writeHead(HTTP_STATUS.ok, {
       "Access-Control-Allow-Origin": "*",
       "Content-Type": "application/json",

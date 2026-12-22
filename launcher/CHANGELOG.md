@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.7.103 (2026-12-22)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first day on a real U8000H.
+
+
+### Features
+
+* **home:** the network symbol can be selected, and says which network the TV uses and how strong the signal is
+* **settings:** say why there is no weather photo, and let its location be set while the header shows no weather
+
+
+### Bug Fixes
+
+* **service:** open the launcher about 4 seconds after the TV is switched on instead of 8. It no longer waits in case an app button switched the TV on, which a U8000H does not do, and asks the busy TV only what it needs to know
+* **service:** bring the launcher back at once when the TV's own start screen comes up over it
+* **service:** never open the launcher a second time while the TV is still opening it
+* **launcher:** give the screen to a console that switched the TV on when the TV notices it late
+* **weather:** refresh as soon as the launcher is back after standby, and try again within seconds of a failure, instead of up to 20 minutes later
+* **backgrounds:** keep the last weather photo until the next reading, instead of showing the wallpaper in between
+* **backgrounds:** make the cloudy photo look overcast
+
 ## 3.7.102 (2026-12-22)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first evening on a real U8000H.
