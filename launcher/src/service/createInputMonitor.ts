@@ -225,6 +225,8 @@ export const createInputMonitor = <Timer>(
       readAt = 0;
     },
     isOn: (key: string) => (known ? has(devices, key) : null),
+    /** Whether a game console is on there. */
+    isConsole: (key: string) => has(devices, key) && devices[key].console,
     age: () => now() - readAt,
     turnedOnWithin: (windowMs: number) => find(({ since }) => since !== null && now() - since <= windowMs),
     consoleOn,

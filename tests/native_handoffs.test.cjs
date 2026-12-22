@@ -791,6 +791,52 @@ test("HDMI still reports an accepted launch that never hides the launcher", () =
   assert.match(h.toasts[0], /Samsung viewer did not open HDMI 2/);
 });
 
+test("a launch that never hides the launcher stays quiet while another attempt follows", () => {
+  for (const [again, toasts] of [
+    [true, 0],
+    [false, 1],
+  ]) {
+    const h = harness({ visible: true });
+    const source = { type: "HDMI", number: 2 };
+    h.A.homewatch.openNativeViewer(source, { label: "HDMI 2", fallback() {}, unconfirmed: () => again });
+    h.requests[0].resolve(200);
+    h.timers.find((timer) => timer.ms === 2100).fn();
+    assert.equal(h.requests[1].url, "http://127.0.0.1:47790/home");
+    assert.equal(h.toasts.length, toasts);
+  }
+});
+
+test("a TV that never answers does not block the tiles for good", () => {
+  for (const silent of ["setSource", "launch"]) {
+    for (const [away, toasts] of [
+      [false, 1],
+      [true, 0],
+    ]) {
+      const h = harness({ visible: true });
+      const answers = { setSource: h.tz.tvwindow.setSource, launch: h.tz.application.launch };
+      const owner = silent === "launch" ? h.tz.application : h.tz.tvwindow;
+      owner[silent] = () => {};
+      h.A.inputs.show({ type: "HDMI", number: 2 });
+      h.requests[0].resolve(200);
+      if (away) {
+        h.document.hidden = true;
+        h.documentListeners.visibilitychange();
+        h.document.hidden = false;
+        h.documentListeners.visibilitychange();
+      }
+      h.timers.find((timer) => timer.ms === 8000).fn();
+      assert.equal(h.toasts.length, toasts, silent + (away ? ", but the picture came" : ""));
+      owner[silent] = answers[silent];
+      const before = h.requests.length;
+      h.A.inputs.show({ type: "HDMI", number: 2 });
+      assert.equal(h.requests.at(-1).url, leaveUrl + "?input=HDMI%3A2");
+      assert.equal(h.requests.length, before + 1);
+      h.requests.at(-1).resolve(200);
+      assert.equal(h.launches.at(-1).id, "org.tizen.tv-viewer");
+    }
+  }
+});
+
 test("on page reload native handoff re-arms HomeWatcher", () => {
   const h = harness();
   assert.equal(typeof h.listeners.load, "function");

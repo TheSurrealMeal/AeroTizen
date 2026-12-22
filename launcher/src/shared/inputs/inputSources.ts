@@ -29,4 +29,5 @@ export const inputRecord = (source: InputSource): InputSource => ({
   editName: source.editName,
   connected: source.connected,
   active: source.active,
+  selected: source.selected,
 });

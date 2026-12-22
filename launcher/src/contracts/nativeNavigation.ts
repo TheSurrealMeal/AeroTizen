@@ -9,6 +9,8 @@ export interface NativeHdmiHandoff {
   fallback(): void;
   readonly label: string;
   selectSource?(): Promise<boolean>;
+  /** The launcher is still on screen well after the TV accepted. True means that this is taken care of. */
+  unconfirmed?(): boolean;
 }
 
 export interface NativeNavigationCommands extends Required<

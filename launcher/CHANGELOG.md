@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.7.104 (2026-12-22)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. A PlayStation 5 that switches a U8000H on leaves it on the input that it had before.
+
+
+### Features
+
+* **launcher:** put a console on screen that switched the TV on, and one that is switched on while the launcher is on screen, unless the TV does it first. Try again if the TV does not do it at once
+* **service:** after an update, make room for the new version of the service without a restart of the TV. This works from this version on
+
+
+### Bug Fixes
+
+* **service:** open the launcher when a console switches the TV on, so that it can put the console on screen, instead of leaving the screen to the TV's own input. Only a console that the launcher had last put on screen is left alone, because the TV comes back on that
+* **service:** open the launcher a few seconds earlier when the TV was switched off during a game
+* **service:** do not wait for the inputs after standby where they cannot change anything
+* **service:** log which input the TV itself is set to
+
 ## 3.7.103 (2026-12-22)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first day on a real U8000H.

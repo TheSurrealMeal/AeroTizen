@@ -89,9 +89,10 @@ const homewatch =
     appId: runtime.config.APP_ID,
     catalog: appCatalog,
     now: () => Date.now(),
-    onSwitchedOn: (ms) => runtime.inputs?.awaitConsole(ms),
+    onSwitchedOn: (ms, consoleOn) => runtime.inputs?.awaitConsole(ms, consoleOn),
     platform: createHomeWatcherPlatform(window),
     timers: window,
+    version: typeof window.AeroBuildInfo?.version === "string" ? window.AeroBuildInfo.version : null,
   });
 runtime.homewatch = homewatch;
 const nativeNavigation =

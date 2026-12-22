@@ -11,9 +11,14 @@ const { createDiagnosticsPrivacy } = loadTypeScript("launcher/src/diagnostics/cr
 const { createDiagnosticsContext } = loadTypeScript("launcher/src/diagnostics/service/createDiagnosticsContext.ts");
 const createHomeMode = serviceFactory("home-mode", "launcher/src/service/createHomeMode.ts");
 const serviceModules = Object.fromEntries(
-  ["createHomeSignal", "createInputMonitor", "createLauncherView", "createTvLog", "createWatcherSession"].map(
-    (name) => ["./" + name, loadTypeScript("launcher/src/service/" + name + ".ts")],
-  ),
+  [
+    "createHomeSignal",
+    "createInputMonitor",
+    "createLauncherView",
+    "createTvLog",
+    "createUpdateCheck",
+    "createWatcherSession",
+  ].map((name) => ["./" + name, loadTypeScript("launcher/src/service/" + name + ".ts")]),
 );
 serviceModules["../contracts/tvCheck"] = loadTypeScript("launcher/src/contracts/tvCheck.ts");
 const source = serviceSource("index", "launcher/src/service/index.ts");
@@ -38,6 +43,8 @@ function harness(options = {}) {
   let heldStorage;
   let answerMs = 0;
   let inputRead = { ms: 0, blocks: false };
+  let installed = options.version;
+  const exits = [];
   const preference = options.noPreference
     ? null
     : {
@@ -190,9 +197,14 @@ function harness(options = {}) {
         };
       if (name === "url") return url;
       if (serviceModules[name]) return serviceModules[name];
+      if (name === "../js/build-info" && options.version) return { version: options.version };
+      if (name === "fs" && options.version)
+        return { readFileSync: (path) => (/build-info\.js$/.test(path) ? `{"version":"${installed}"}` : "") };
       if (name === "os" && options.bootedAt !== undefined) return { uptime: () => (clock - options.bootedAt) / 1000 };
       throw new Error("Unexpected require: " + name);
     },
+    __dirname: "/app/service",
+    ...(options.version ? { process: { exit: (code) => exits.push({ at: clock, code }) } } : {}),
     Date: { now: () => clock },
     setTimeout: (fn, ms) => timer(fn, ms, 0),
     clearTimeout: (id) => timers.delete(id),
@@ -295,6 +307,10 @@ function harness(options = {}) {
   }
   return {
     api: context.module.exports,
+    exits,
+    install(version) {
+      installed = version;
+    },
     art,
     artReplies,
     requests,
@@ -973,7 +989,7 @@ test("nothing is launched while the TV is in standby", () => {
   assert.equal(h.launches.length, 2, "the launcher opens once the TV is on");
 });
 
-test("after standby the launcher opens again, unless a console woke the TV", () => {
+test("after standby the launcher opens again, unless the TV comes back on the console that woke it", () => {
   for (const { before, console, launches } of [
     { before: "/leave", console: false, launches: 2 },
     { before: "/leave?input=TV", console: false, launches: 2 },
@@ -981,7 +997,8 @@ test("after standby the launcher opens again, unless a console woke the TV", () 
     { before: "/watch?id=" + NETFLIX, console: false, launches: 2 },
     { before: "/watch?id=unknown.App", console: false, launches: 2 },
     { before: "/leave?input=HDMI:1", console: true, launches: 1 },
-    { before: "/watch?id=" + NETFLIX, console: true, launches: 1 },
+    { before: "/leave?input=TV", console: true, launches: 2 },
+    { before: "/watch?id=" + NETFLIX, console: true, launches: 2 },
   ]) {
     const h = tizen10();
     h.setInput(1, PS5, true);
@@ -993,6 +1010,36 @@ test("after standby the launcher opens again, unless a console woke the TV", () 
     h.show();
     h.advance(20000);
     assert.equal(h.launches.length, launches, before + (console ? " and a console" : ""));
+  }
+});
+
+test("a TV that is switched on again before it suspends anything is not kept waiting", () => {
+  for (const { name, console: woken, launches } of [
+    { name: "after the launcher", launches: 2 },
+    { name: "after a game", launches: 2 },
+    { name: "after a game, by the console", console: true, launches: 1 },
+  ]) {
+    const game = name !== "after the launcher";
+    const h = tizen10({ inputs: { 1: { name: PS5, on: game } } });
+    h.advance(20000);
+    if (game) {
+      h.control("/leave?input=HDMI:1");
+      h.show();
+      h.advance(60000);
+      h.control("/hidden");
+    }
+    h.setPowerState("standby");
+    h.setInput(1, PS5, false); // the TV switches it off
+    h.show();
+    h.advance(90000);
+    assert.equal(h.launches.length, 1, name);
+    const onAt = h.now();
+    h.setInput(1, PS5, !!woken);
+    h.setPowerState("on");
+    h.advance(15000);
+    assert.equal(h.launches.length, launches, name);
+    if (launches > 1) assert.ok(h.launches[1].at - onAt < 1200, `${name}: ${h.launches[1].at - onAt} ms`);
+    else assert.equal(h.state().input.key, "HDMI:1");
   }
 });
 
@@ -1643,6 +1690,9 @@ test("a TV that always calls the launcher hidden does not make it reopen for eve
 function asleep(options = {}) {
   const h = tizen10({ inputs: { 1: { name: PS5, on: false } }, ...options });
   h.control("/apps?ids=" + [...SLOW_APPS, NETFLIX, YOUTUBE].join(","));
+  if (options.lastInput) h.control("/leave?input=" + options.lastInput);
+  h.control("/home");
+  (options.before || []).forEach((path) => h.control(path));
   if (options.inMemory) h.statuses.set(NETFLIX, { running: true, visible: false });
   h.advance(30000);
   h.show();
@@ -1671,10 +1721,10 @@ test("the launcher opens as soon as the TV is on and no console is, also on a TV
     if (starting) h.statuses.set(YOUTUBE, { running: true, visible: false });
     if (silent) h.hold(NETFLIX);
     const wokeAt = h.now();
-    h.advance(20000);
+    h.advance(12000);
     assert.equal(h.launches.length, 2);
     const took = h.launches[1].at - wokeAt;
-    assert.ok(took <= 3000, `${took} ms, ${JSON.stringify({ inMemory, starting, silent, blocks })}`);
+    assert.ok(took <= (blocks ? 2600 : 1800), `${took} ms, ${JSON.stringify({ inMemory, starting, silent, blocks })}`);
     const asked = h.requests.filter((item) => item.options.path.includes("/32020000000"));
     assert.equal(asked.filter((item) => item.replied).length, 0, "apps that cannot open by themselves can wait");
   }
@@ -1774,7 +1824,7 @@ test("on a TV that an app button does switch on, the app keeps the screen or get
 
   const covered = asleep({ launchMs: 1500, storeIds: { "org.tizen.netflix-app": NETFLIX } });
   covered.setAnswerTime(100);
-  covered.advance(2600);
+  covered.advance(1200);
   assert.equal(covered.launches.length, 2);
   covered.show(NETFLIX);
   covered.advance(6000);
@@ -1785,19 +1835,162 @@ test("on a TV that an app button does switch on, the app keeps the screen or get
   assert.equal(covered.state().watched, NETFLIX);
 });
 
-test("a console that wakes the TV keeps the screen, however long the TV takes to list its inputs", () => {
-  for (const [ms, blocks] of [
-    [2200, true],
-    [2200, false],
-    [0, false],
-  ]) {
+const INPUT_TIMES = [
+  [2200, true],
+  [2200, false],
+  [0, false],
+];
+const main = (input) => "/inputs?list=[]&main=" + input;
+
+// Seen on a U8000H from 2026: a PlayStation 5 switched it on, and it stayed on its empty antenna input.
+test("a console that wakes the TV gets the screen through the launcher, once", () => {
+  for (const [ms, blocks] of INPUT_TIMES) {
     const h = asleep();
+    h.setInputTime(ms, blocks);
+    h.setInput(1, PS5, true);
+    h.advance(10000);
+    assert.equal(h.launches.length, 2, `${ms} ms, blocking: ${blocks}`);
+    const told = h.control("/home");
+    assert.ok(told.awaitConsoleMs > 15000, "the launcher page then puts the console on screen");
+    assert.equal(told.consoleOn, "HDMI:1");
+    h.control("/leave?input=HDMI:1");
+    h.show();
+    h.advance(600000);
+    assert.equal(h.launches.length, 2, "and nothing covers it");
+    assert.equal(h.state().input.key, "HDMI:1");
+    h.setAnswerTime(20);
+    h.setInputTime(0);
+    h.setInput(1, PS5, false);
+    h.advance(15000);
+    assert.equal(h.launches.length, 3, "until it is switched off");
+  }
+});
+
+test("a helper that the TV restarts right after switch-on still has the console put on screen", () => {
+  const stored = new Map();
+  const before = asleep({ stored, bootedAt: 990000 });
+  before.setInput(1, PS5, true);
+  before.advance(3500);
+  assert.equal(before.launches.length, 2);
+  const [key, value] = [...stored].find((entry) => entry[1].includes("consoleUntil"));
+  const saved = JSON.parse(value);
+  assert.ok(saved.consoleUntil > before.now() + 20000);
+  stored.set(key, JSON.stringify({ ...saved, consoleUntil: 1020000 })); // the next process starts at 1000000
+  const inputs = { 1: { name: PS5, on: true } };
+  const h = harness({ capability: false, platform: "10.0", inputs, stored, bootedAt: 990000 });
+  h.statuses.set(NETFLIX, { running: false, visible: false });
+  h.statuses.set(SELF, { running: false, visible: false }); // the TV ended the launcher's page too
+  h.api.onStart();
+  h.advance(9000);
+  assert.equal(h.launches.length, 1);
+  const { awaitConsoleMs, consoleOn } = h.control("/home");
+  assert.ok(awaitConsoleMs > 5000 && awaitConsoleMs < 12000, String(awaitConsoleMs));
+  assert.equal(consoleOn, "HDMI:1");
+});
+
+test("a console that wakes the TV on its own input keeps the screen, however long the TV takes to list its inputs", () => {
+  for (const [ms, blocks] of INPUT_TIMES) {
+    const h = asleep({ lastInput: "HDMI:1" });
     h.setInputTime(ms, blocks);
     h.setInput(1, PS5, true);
     h.advance(60000);
     assert.equal(h.launches.length, 1, `${ms} ms, blocking: ${blocks}`);
     assert.equal(h.state().input.key, "HDMI:1");
   }
+});
+
+test("slow inputs only hold up the launcher where the TV can come back on a console", () => {
+  for (const [lastInput, from, to] of [
+    ["HDMI:1", 2800, 3500],
+    ["TV", 1000, 1800],
+    [undefined, 1000, 1800],
+  ]) {
+    const h = asleep({ lastInput });
+    h.setInputTime(2800);
+    const wokeAt = h.now();
+    h.advance(12000);
+    assert.equal(h.launches.length, 2);
+    const took = h.launches[1].at - wokeAt;
+    assert.ok(took >= from && took <= to, `${lastInput}: ${took} ms`);
+  }
+});
+
+test("the TV is only trusted with a console that the launcher had put on screen", () => {
+  for (const { name, lastInput, before = [], woken, launches } of [
+    { name: "the same console", lastInput: "HDMI:1", launches: 1 },
+    { name: "and the TV agrees", lastInput: "HDMI:1", before: [main("HDMI:1")], launches: 1 },
+    { name: "the TV says something else", lastInput: "HDMI:1", before: [main("TV")], launches: 2 },
+    { name: "another input", lastInput: "HDMI:2", launches: 2 },
+    { name: "live TV", lastInput: "TV", launches: 2 },
+    { name: "Samsung Home was open since", lastInput: "HDMI:1", before: ["/leave", "/home"], launches: 2 },
+    { name: "not a console", lastInput: "HDMI:1", woken: "Soundbar", launches: 2 },
+  ]) {
+    const h = asleep({ lastInput, before });
+    h.setInput(1, woken || PS5, true);
+    h.advance(60000);
+    assert.equal(h.launches.length, launches, name);
+  }
+});
+
+test("a console that somebody has to open by hand after standby is opened by the launcher from then on", () => {
+  const stored = new Map();
+  const h = asleep({ lastInput: "HDMI:1", stored });
+  const wake = () => {
+    h.show();
+    h.setPowerState("standby");
+    h.setInput(1, PS5, false);
+    h.advance(5000);
+    h.suspend(3600000);
+    h.setPowerState("on");
+    h.setInput(1, PS5, true);
+    h.advance(20000);
+    return h.launches.length;
+  };
+  h.setInput(1, PS5, true);
+  h.advance(20000);
+  assert.equal(h.launches.length, 1, "the helper leaves the screen to it");
+  h.advance(60000);
+  assert.equal(h.state().tvForgets, false);
+  h.control("/home");
+  h.control("/leave?input=HDMI:1");
+  assert.equal(h.state().tvForgets, true);
+  assert.equal(wake(), 2);
+  h.control("/home");
+  h.control("/leave?input=HDMI:1");
+  h.advance(1000);
+  assert.match([...stored.values()].join(), /"tvForgets":true,"tvInput":"HDMI:1"/, "also after a restart");
+});
+
+test("opening a console again after it was switched off says nothing about how the TV wakes up", () => {
+  const h = asleep({ lastInput: "HDMI:1" });
+  h.setInput(1, PS5, true);
+  h.advance(20000);
+  assert.equal(h.launches.length, 1);
+  h.setAnswerTime(20);
+  h.setInputTime(0);
+  h.setInput(1, PS5, false);
+  h.advance(15000);
+  assert.equal(h.launches.length, 2);
+  h.control("/home");
+  h.control("/leave?input=HDMI:1");
+  assert.equal(h.state().tvForgets, false);
+});
+
+test("the launcher page is not sent to a console that was only on before the TV was switched off", () => {
+  const h = tizen10({ inputs: { 1: { name: PS5, on: true } } });
+  h.advance(20000);
+  assert.equal(h.control("/home").consoleOn, "HDMI:1");
+  h.show();
+  h.setPowerState("standby");
+  h.setInput(1, PS5, false);
+  h.advance(60000);
+  h.setInputTime(2000);
+  h.setPowerState("on");
+  h.advance(1000);
+  assert.equal(h.launches.length, 2);
+  assert.equal(h.control("/home").consoleOn, null, "nobody knows yet");
+  h.advance(3000);
+  assert.equal(h.control("/home").consoleOn, null, "it is off");
 });
 
 test("the TV waking up for itself opens nothing until somebody switches it on", () => {
@@ -1904,12 +2097,18 @@ test("an app that is still loading as the helper starts keeps the screen", () =>
   assert.equal(h.state().watched, NETFLIX);
 });
 
-test("a console that switched the TV on keeps the screen after a power-on", () => {
+test("a console that switched the TV on gets the screen through the launcher after a power-on", () => {
   const h = poweredOn({ inputs: { 1: { name: PS5, on: true } } });
   h.setInputTime(2200, true);
   h.api.onStart();
+  h.advance(13000);
+  assert.equal(h.launches.length, 1);
+  h.show(SELF);
+  assert.ok(h.control("/home").awaitConsoleMs > 15000);
+  h.control("/leave?input=HDMI:1");
+  h.show();
   h.advance(60000);
-  assert.equal(h.launches.length, 0);
+  assert.equal(h.launches.length, 1);
   assert.equal(h.state().input.key, "HDMI:1");
 });
 
@@ -2399,6 +2598,43 @@ test("Home from a seen app ignores an app started in the background, not a visib
 
 // Seen on a 2025 Frame (Tizen 10): a second instance without the port had no inventory and reopened
 // the launcher over every app.
+test("an old helper ends itself once the launcher page runs another version", () => {
+  const h = tizen10({ version: "3.7.104" });
+  assert.equal(h.state().version, "3.7.104");
+  for (const path of ["/retire", "/retire?version=3.7.104", "/retire?version=newest", "/home?version=3.7.105"]) {
+    assert.equal(h.control(path).retiring, false, path);
+  }
+  h.advance(5000);
+  assert.equal(h.exits.length, 0);
+  assert.equal(h.control("/retire?version=3.7.105").retiring, true);
+  assert.equal(h.servers[0].closed, undefined, "after the reply");
+  h.advance(200);
+  assert.equal(h.servers[0].closed, true);
+  h.advance(5000);
+  assert.equal(h.exits.length, 1);
+  assert.match([...h.stored.values()].join(), /makes room for it/);
+});
+
+test("a spare copy from before an update does not take over", () => {
+  let inUse = true;
+  const h = harness({ capability: false, platform: "10.0", version: "3.7.104", portInUse: () => inUse });
+  h.api.onStart();
+  h.advance(30000);
+  assert.equal(h.exits.length, 0);
+  h.install("3.7.105");
+  h.advance(3000);
+  inUse = false;
+  h.advance(5000);
+  assert.equal(h.exits.length, 1);
+  assert.equal(h.launches.length, 0);
+
+  const alone = harness({ capability: false, platform: "10.0", version: "3.7.104" });
+  alone.api.onStart();
+  alone.install("3.7.105");
+  alone.advance(60000);
+  assert.equal(alone.exits.length, 0, "the only copy waits for the new launcher page");
+});
+
 test("a second service instance that cannot own the port never watches", () => {
   const h = ready({ portInUse: true });
   h.control("/apps?ids=AppA");

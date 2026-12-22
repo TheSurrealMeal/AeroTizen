@@ -107,6 +107,7 @@ function harness(options = {}) {
   };
   const context = {
     onSwitchedOn: options.onSwitchedOn,
+    version: options.pageVersion,
     window,
     document,
     XMLHttpRequest,
@@ -494,6 +495,10 @@ test("the page tells the helper when it goes and which devices are on", () => {
   );
   h.A.homewatch.reportInputs(sources(false));
   assert.equal(told().length, 3, "nothing new to tell");
+  h.A.homewatch.reportInputs([{ ...sources(false)[0], selected: true }, sources(false)[1]]);
+  assert.equal(told().at(-1), playStation(false) + "&main=TV", "what the TV itself is set to");
+  h.A.homewatch.reportInputs([sources(false)[0], { ...sources(false)[1], selected: true }]);
+  assert.equal(told().at(-1), playStation(false) + "&main=HDMI:1");
   h.A.homewatch.reportInputs(sources(true));
   assert.equal(told().at(-1), playStation(true));
   h.document.hidden = true;
@@ -513,14 +518,62 @@ test("the page tells the helper when it goes and which devices are on", () => {
 
 test("the page passes on how long a console may still turn out to have switched the TV on", () => {
   const heard = [];
-  const h = harness({ onSwitchedOn: (ms) => heard.push(ms) });
+  const h = harness({ onSwitchedOn: (...told) => heard.push(told) });
   h.A.homewatch.request("/home");
-  h.requests[0].reply({ awaitConsoleMs: 27000 });
+  h.requests[0].reply({ awaitConsoleMs: 27000, consoleOn: "HDMI:1" });
   h.A.homewatch.request("/home");
   h.requests[1].reply({ awaitConsoleMs: null });
   h.A.homewatch.request("/");
   h.requests[2].reply({ awaitConsoleMs: 20000 });
-  assert.deepEqual(heard, [27000]);
+  h.A.homewatch.request("/home");
+  h.requests[3].reply({ awaitConsoleMs: 9000, consoleOn: null });
+  assert.deepEqual(heard, [
+    [27000, "HDMI:1"],
+    [9000, null],
+  ]);
+});
+
+test("a helper that is left over from before an update makes room, one copy after the other", () => {
+  const h = harness({ version: "10.0", pageVersion: "3.7.105" });
+  const paths = () => h.requests.map((request) => request.url.split(":47790")[1]);
+  let ready = 0;
+  h.A.homewatch.start(() => ready++);
+  const old = { ...healthy, version: "3.7.104" };
+  h.requests.at(-1).reply(old);
+  assert.equal(paths().at(-1), "/retire?version=3.7.105");
+  h.requests.at(-1).reply({ ...old, retiring: true });
+  h.advance(200);
+  h.requests.at(-1).reply({ ...old, retiring: true });
+  h.advance(200);
+  h.requests.at(-1).reply(old); // its spare copy took over
+  assert.equal(paths().at(-1), "/retire?version=3.7.105");
+  h.requests.at(-1).fail();
+  h.advance(200);
+  assert.equal(ready, 0);
+  h.requests.at(-1).fail();
+  h.loadWrt();
+  assert.deepEqual(h.calls, [{ wrt: true }], "then the new one is started");
+  h.requests.at(-1).reply({ ...healthy, version: "3.7.105" });
+  assert.equal(ready, 1);
+  assert.equal(paths().filter((path) => path.startsWith("/retire")).length, 2);
+});
+
+test("a helper that cannot make room is used as it is", () => {
+  for (const [version, asked] of [
+    [undefined, 0], // before 3.7.104
+    ["3.7.104", 4],
+  ]) {
+    const h = harness({ version: "10.0", pageVersion: "3.7.105" });
+    let ready = 0;
+    h.A.homewatch.start(() => ready++);
+    for (let step = 0; step < 20 && !ready; step += 1) {
+      h.requests.at(-1).reply({ ...healthy, version });
+      if (!ready) h.advance(200);
+    }
+    assert.equal(ready, 1);
+    assert.equal(h.requests.filter(({ url }) => url.includes("/retire")).length, asked);
+    assert.deepEqual(h.calls, []);
+  }
 });
 
 test("an old home recovery cannot rearm the watcher after a newer leave request", async () => {

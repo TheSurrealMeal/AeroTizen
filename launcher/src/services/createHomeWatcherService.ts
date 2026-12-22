@@ -2,6 +2,7 @@ import type { AppFailure } from "../contracts/apps";
 import type { HomeWatcherPlatform, HomeWatcherReply, HomeWatcherService } from "../contracts/homeWatcher";
 import { HOME_WATCHER_PATHS as PATHS } from "../contracts/homeWatcher";
 import type { AppCatalog } from "../shared/apps/appCatalog";
+import { sourceKey } from "../shared/inputs/inputSources";
 
 const REQUEST_TIMEOUT_MS = 1_500;
 const READINESS_REQUEST_TIMEOUT_MS = 750;
@@ -9,6 +10,8 @@ const READINESS_RETRY_DELAY_MS = 200;
 const APPCONTROL_FALLBACK_DELAY_MS = 1_500;
 // A Tizen 10 QN80H cold boot needed about 18 seconds before its first HTTP reply.
 const SERVICE_START_TIMEOUT_MS = 30_000;
+// After an update the TV can still run two copies of the old service, one after the other.
+const MAX_REPLACEMENTS = 4;
 const APPCONTROL_FALLBACK_PLATFORM = 9;
 const WRT_FIRST_PLATFORM = 10;
 const KEEP_ALIVE_INTERVAL_MS = 30_000;
@@ -31,10 +34,12 @@ interface Dependencies {
   appId: string;
   catalog: Pick<AppCatalog, "preloadedStoreId">;
   now(): number;
-  /** Somebody just switched the TV on. For this long, a console can still turn out to have done it. */
-  onSwitchedOn?(consoleWithinMs: number): void;
+  /** Somebody just switched the TV on. For this long, a console can still turn out to have done it, or this one did. */
+  onSwitchedOn?(consoleWithinMs: number, consoleOn: string | null): void;
   platform: HomeWatcherPlatform;
   timers: Pick<Window, "clearTimeout" | "setTimeout">;
+  /** What this page runs. A service that runs something else is left over from before an update. */
+  version?: string | null;
 }
 
 const readyFor = (value: HomeWatcherReply, appId: string) => {
@@ -59,6 +64,7 @@ export const createHomeWatcherService = ({
   onSwitchedOn,
   platform,
   timers,
+  version,
 }: Dependencies): HomeWatcherService => {
   let disposed = false;
   let leaving = false;
@@ -133,6 +139,7 @@ export const createHomeWatcherService = ({
     let cancelModule: (() => void) | undefined;
     let platformVersion = 0;
     let appControlSince = 0;
+    let replacements = 0;
     const since = now();
     const attempt: StartupAttempt = {
       waiters: [{ done, failed }],
@@ -270,6 +277,14 @@ export const createHomeWatcherService = ({
         retry();
       }
     };
+    // A service from before 3.7.104 does not say what it runs, and only a restart of the TV ends it.
+    const isLeftOver = (value: HomeWatcherReply) =>
+      !!version && typeof value.version === "string" && value.version !== version && replacements < MAX_REPLACEMENTS;
+    const replace = () => {
+      replacements++;
+      platform.record("service.request", { action: "apply" });
+      probe(PATHS.retire + "?version=" + encodeURIComponent(version || ""), retry, retry);
+    };
     function poll() {
       if (!active()) {
         return;
@@ -280,8 +295,16 @@ export const createHomeWatcherService = ({
           if (!active()) {
             return;
           }
+          if (value.retiring === true) {
+            retry();
+            return;
+          }
           if (!readyFor(value, appId)) {
             unavailable();
+            return;
+          }
+          if (isLeftOver(value)) {
+            replace();
             return;
           }
           if (inventory !== null) {
@@ -324,7 +347,7 @@ export const createHomeWatcherService = ({
         if (!superseded()) {
           platform.flushDiagnostics();
           if (path === PATHS.home && typeof value.awaitConsoleMs === "number") {
-            onSwitchedOn?.(value.awaitConsoleMs);
+            onSwitchedOn?.(value.awaitConsoleMs, typeof value.consoleOn === "string" ? value.consoleOn : null);
           }
           done?.(value);
         }
@@ -425,7 +448,13 @@ export const createHomeWatcherService = ({
       const list = sources
         .filter(({ type }) => type === "HDMI")
         .map(({ connected, editName, number, type }) => ({ type, number, editName, on: connected === true }));
-      const path = PATHS.inputs + "?list=" + encodeURIComponent(JSON.stringify(list));
+      const selected = sources.find((source) => source.selected);
+      const main = selected && (selected.type === "HDMI" ? sourceKey(selected) : selected.type);
+      const path =
+        PATHS.inputs +
+        "?list=" +
+        encodeURIComponent(JSON.stringify(list)) +
+        (main ? "&main=" + encodeURIComponent(main) : "");
       if (path !== inputs) {
         inputs = path;
         inform(path);

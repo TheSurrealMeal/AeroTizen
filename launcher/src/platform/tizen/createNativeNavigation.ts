@@ -20,6 +20,8 @@ const PLATFORM_VERSION_KEY = "http://tizen.org/feature/platform.version";
 const VIEWER_FOCUS_CHECK_MS = 2_100;
 // A 2026 entry-level TV needs longer to bring Samsung's viewer to the front.
 const SLOW_VIEWER_FOCUS_CHECK_MS = 5_000;
+// A TV that is still waking up can leave a request unanswered. Without a limit, no tile would work any more.
+const VIEWER_ANSWER_LIMIT_MS = 8_000;
 const LIVE_TV_INPUT = "TV";
 const TRANSACTION_PATTERN = /^[a-f0-9]{32}$/;
 const BASELINE_HASH_PATTERN = /^[a-f0-9]{64}$/;
@@ -437,6 +439,14 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
         let finished = false;
         let viewerWasHidden = false;
         let focusTimer: number | undefined;
+        let answerTimer: number | undefined;
+        const settle = () => {
+          finished = true;
+          viewerPending = false;
+          if (answerTimer !== undefined) {
+            host.clearTimeout(answerTimer);
+          }
+        };
         const visibilityChanged = () => {
           if (document.hidden) {
             viewerWasHidden = true;
@@ -454,8 +464,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
           if (!active()) {
             return;
           }
-          finished = true;
-          viewerPending = false;
+          settle();
           focus.cancel();
           if (cancelled(reason)) {
             return;
@@ -472,8 +481,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
           if (!active()) {
             return;
           }
-          finished = true;
-          viewerPending = false;
+          settle();
           report("accepted", action, operation);
           if (viewerWasHidden || document.hidden) {
             focus.cancel();
@@ -488,6 +496,9 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
               }
               report("visibilityUnconfirmed", action, operation);
               rearmWatcher();
+              if (hdmi?.unconfirmed?.()) {
+                return;
+              }
               runtime.toast(
                 hdmi
                   ? runtime.translate("handoff.inputNoFocus", { input: hdmi.label })
@@ -500,13 +511,9 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
           if (!active()) {
             return;
           }
-          document.addEventListener("visibilitychange", visibilityChanged);
           launchNativeApp(TV_VIEWER_APP_ID, accepted, failed, active);
         };
-        const leave = () => {
-          if (!active()) {
-            return;
-          }
+        const select = () => {
           if (hdmi?.selectSource) {
             try {
               void hdmi.selectSource().then(
@@ -546,6 +553,22 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
             );
           } catch (error) {
             failed(SOURCE_SELECTION_FAILURE, runtime.translate("handoff.tunerUnavailable"), errorName(error));
+          }
+        };
+        const leave = () => {
+          if (!active()) {
+            return;
+          }
+          document.addEventListener("visibilitychange", visibilityChanged);
+          select();
+          if (active()) {
+            answerTimer = host.setTimeout(() => {
+              if (viewerWasHidden || document.hidden) {
+                accepted();
+              } else {
+                failed(SOURCE_SELECTION_FAILURE);
+              }
+            }, VIEWER_ANSWER_LIMIT_MS);
           }
         };
         leaveBeforeLaunch(leave, failed, hdmi ? inputName(source) : LIVE_TV_INPUT);

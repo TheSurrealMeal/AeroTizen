@@ -12,6 +12,8 @@ export interface InputSource {
   readonly ipControl?: boolean;
   readonly number?: number;
   readonly raw?: unknown;
+  /** The TV is set to this input, also while its device is off or an app covers it. */
+  readonly selected?: boolean;
   readonly type: string;
 }
 

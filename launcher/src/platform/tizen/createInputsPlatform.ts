@@ -122,18 +122,15 @@ export const createInputsPlatform = (host: InputsHost): InputsPlatform => {
                     continue;
                   }
                   const signal = connected || entry.signal === true;
+                  const selected =
+                    current?.type === entry.type && (entry.type !== "HDMI" || Number(current.number) === entry.number);
                   const source: InputSource = {
                     type: entry.type,
                     number: entry.number,
                     editName: typeof entry.editName === "string" ? entry.editName : undefined,
                     connected: signal,
-                    active: !!(
-                      signal &&
-                      current &&
-                      entry.type === "HDMI" &&
-                      current.type === "HDMI" &&
-                      Number(current.number) === entry.number
-                    ),
+                    active: signal && selected && entry.type === "HDMI",
+                    selected,
                   };
                   const key = sourceKey(source);
                   const prior = sources.get(key);

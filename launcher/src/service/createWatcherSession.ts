@@ -24,6 +24,8 @@ export interface WatchedInput {
 
 export interface WatcherSession {
   readonly apps: readonly string[];
+  /** Until then, a console that is on is what switched the TV on. */
+  readonly consoleUntil: number;
   readonly history: readonly TvCheckEntry[];
   readonly homeSignal: HomeSignalMemory;
   /** The apps that were running, on screen or not. */
@@ -35,6 +37,10 @@ export interface WatcherSession {
   readonly seen: boolean;
   /** The TV was found in standby, so the screen will have changed. */
   readonly standby: boolean;
+  /** After standby, this TV was not on the input that the launcher had set it to. */
+  readonly tvForgets: boolean;
+  /** What the launcher last set the TV to, for example "HDMI:1". */
+  readonly tvInput: string | null;
   readonly watched: string | null;
 }
 
@@ -121,6 +127,7 @@ const readSession = (input: unknown): WatcherSession | null => {
   }
   return {
     apps: value.apps,
+    consoleUntil: typeof value.consoleUntil === "number" ? value.consoleUntil : 0,
     history: readHistory(value.history),
     homeSignal: readHomeSignal(value.homeSignal),
     inMemory: isIdList(value.inMemory) ? value.inMemory : [],
@@ -130,6 +137,8 @@ const readSession = (input: unknown): WatcherSession | null => {
     leaving: value.leaving,
     seen: value.seen,
     standby: value.standby === true,
+    tvForgets: value.tvForgets === true,
+    tvInput: typeof value.tvInput === "string" ? value.tvInput : null,
     watched: value.watched,
   };
 };
@@ -177,6 +186,7 @@ export const createWatcherSession = (storage: HomePreference | null, clock: Boot
     save(session: WatcherSession) {
       const next = JSON.stringify({
         apps: session.apps,
+        consoleUntil: session.consoleUntil,
         history: session.history,
         homeSignal: session.homeSignal,
         inMemory: session.inMemory,
@@ -186,6 +196,8 @@ export const createWatcherSession = (storage: HomePreference | null, clock: Boot
         leaving: session.leaving,
         seen: session.seen,
         standby: session.standby,
+        tvForgets: session.tvForgets,
+        tvInput: session.tvInput,
         watched: session.watched,
       });
       if (!storage || next === saved) {

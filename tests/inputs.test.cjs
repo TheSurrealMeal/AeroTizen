@@ -39,8 +39,9 @@ function harness(preferences = {}, ipControl) {
     },
     AeroTizen: {
       homewatch: {
-        openNativeViewer(source) {
+        openNativeViewer(source, hdmi) {
           native.push(source);
+          state.handoff = hdmi;
           return true;
         },
       },
@@ -244,7 +245,7 @@ const PS5 = { type: "HDMI", number: 1, editName: "PlayStation 5" };
 const consoleOff = { connected: [], disconnected: [PS5] };
 const consoleOn = { connected: [PS5], disconnected: [] };
 
-test("a console that switched the TV on gets the screen once the TV notices it", () => {
+test("a console that switched the TV on gets the screen as soon as the TV notices it", () => {
   const h = harness();
   h.state.report = consoleOff;
   h.service.start();
@@ -253,25 +254,43 @@ test("a console that switched the TV on gets the screen once the TV notices it",
     [...h.timeouts.values()].map(({ ms }) => ms),
     [30000],
   );
+  assert.equal(h.native.length, 0);
   h.state.report = consoleOn;
   [...h.watches.values()][0]();
-  assert.equal(h.native.length, 0, "the TV gets the first chance to switch by itself");
-  h.runTimeout(2000);
-  assert.equal(h.native.length, 1);
-  assert.equal(h.native[0], PS5);
+  assert.deepEqual(h.native, [PS5]);
   assert.equal(h.timeouts.size, 0);
   h.service.load();
   assert.equal(h.native.length, 1, "only once");
 });
 
-test("a console that is already on when the launcher comes up gets the screen too", () => {
+test("a console that is already on when the launcher comes up gets the screen too, without a second reading", () => {
   const h = harness();
   h.state.report = consoleOn;
   h.service.start();
   assert.equal(h.timeouts.size, 0, "without a switch-on it stays a tile");
-  h.service.awaitConsole(12000);
+  h.state.deferred = true;
+  [...h.visibility][0](); // the launcher comes to the front and reads the inputs
+  h.service.awaitConsole(12000); // the helper's answer is faster than that
+  assert.equal(h.state.reads, 2);
+  h.pending[0](consoleOn);
+  assert.deepEqual(h.native, [PS5]);
+});
+
+test("a console that the helper knows about is opened without reading the inputs, if this page knows it too", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
+  h.state.deferred = true;
+  h.service.awaitConsole(30000, "HDMI:2");
+  assert.equal(h.native.length, 0);
+  h.service.awaitConsole(30000, "HDMI:1");
+  assert.deepEqual(h.native, [PS5]);
+  assert.equal(h.timeouts.size, 0);
+  h.state.handoff.fallback();
   h.runTimeout(2000);
-  assert.equal(h.native.length, 1);
+  h.pending.at(-1)(consoleOn);
+  assert.equal(h.native.length, 2, "the next attempt goes by a fresh reading");
+  assert.deepEqual(h.toasts, []);
 });
 
 test("nothing takes the screen from somebody who uses the launcher, and never after the time is up", () => {
@@ -281,42 +300,134 @@ test("nothing takes the screen from somebody who uses the launcher, and never af
     ["another app is on screen", (h) => ((h.state.hidden = true), [...h.visibility][0]())],
     ["disposal", (h) => h.service.dispose()],
   ]) {
-    for (const early of [true, false]) {
-      const h = harness();
-      h.state.report = consoleOff;
-      h.service.start();
-      h.service.awaitConsole(30000);
-      if (early) stop(h);
-      h.state.report = consoleOn;
-      h.service.load();
-      if (!early) stop(h);
-      h.runTimeout(2000);
-      h.state.hidden = false;
-      h.service.load();
-      h.runTimeout(2000);
-      assert.equal(h.native.length, 0, name);
-      assert.equal(h.timeouts.size, 0, name);
-    }
+    const h = harness();
+    h.state.report = consoleOn;
+    h.state.deferred = true;
+    h.service.start();
+    h.service.awaitConsole(30000);
+    stop(h);
+    h.state.deferred = false;
+    h.pending[0](consoleOn);
+    h.state.hidden = false;
+    [...h.visibility][0]?.();
+    if (name === "a key") h.service.awaitConsole(20000, "HDMI:1"); // the helper says so on every return
+    h.service.load();
+    assert.equal(h.native.length, 0, name);
+    h.runTimeout(30000);
+    assert.equal(h.timeouts.size, 0, name);
   }
 });
 
-test("only a console that stays on gets the screen, not another device", () => {
+test("only a console gets the screen, not another device", () => {
   const h = harness();
   h.state.report = consoleOff;
   h.service.start();
   h.service.awaitConsole(30000);
   h.state.report = { connected: [{ type: "HDMI", number: 2, editName: "Soundbar" }], disconnected: [PS5] };
   h.service.load();
-  assert.equal(h.runTimeout(2000), undefined);
-  h.state.report = consoleOn;
-  h.service.load();
-  h.state.report = consoleOff;
-  h.runTimeout(2000);
   assert.equal(h.native.length, 0);
+  assert.equal(h.timeouts.size, 1);
+});
+
+test("a console that comes on while the launcher is on screen gets it, unless the TV is faster or somebody objects", () => {
+  for (const [name, meanwhile, opens] of [
+    ["nothing", () => {}, true],
+    ["the TV switches by itself", (h) => ((h.state.hidden = true), [...h.visibility][0]()), false],
+    ["a key", (h) => [...h.keys][0](), false],
+    ["it goes off again", (h) => ((h.state.report = consoleOff), h.service.load()), false],
+    ["disposal", (h) => h.service.dispose(), false],
+  ]) {
+    const h = harness();
+    h.state.report = consoleOff;
+    h.service.start();
+    h.state.report = consoleOn;
+    h.service.load();
+    h.service.load();
+    assert.equal(h.native.length, 0, "the TV gets the first chance");
+    meanwhile(h);
+    h.runTimeout(3000);
+    assert.equal(h.native.length, opens ? 1 : 0, name);
+    h.service.load();
+    assert.equal(h.native.length + h.timeouts.size, opens ? 1 : 0, name);
+  }
+});
+
+test("a reading that is cut short does not keep a console from the screen", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
   h.state.report = consoleOn;
   h.service.load();
+  h.state.deferred = true;
+  h.runTimeout(3000);
+  assert.equal(h.native.length, 0);
+  h.service.load(); // the regular reading cuts in
+  assert.deepEqual(h.native, [PS5]);
+});
+
+test("a console that came on while the launcher was away stays a tile", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
+  h.state.hidden = true;
+  [...h.visibility][0]();
+  h.state.report = consoleOn;
+  h.service.load();
+  h.state.hidden = false;
+  [...h.visibility][0]();
+  h.service.load();
+  assert.equal(h.native.length + h.timeouts.size, 0);
+});
+
+test("a console that the TV does not show at once is tried three times before anybody hears about it", () => {
+  for (const [name, fail] of [
+    ["refused", (h) => h.state.handoff.fallback()],
+    ["accepted, but still covered", (h) => h.state.handoff.unconfirmed() || h.toasts.push("said by the hand-over")],
+  ]) {
+    const h = harness();
+    h.state.report = consoleOn;
+    h.service.start();
+    h.service.awaitConsole(30000);
+    for (const attempt of [1, 2, 3]) {
+      assert.equal(h.native.length, attempt, name);
+      assert.equal(h.toasts.length, 0, name);
+      fail(h);
+      h.runTimeout(2000);
+    }
+    assert.equal(h.native.length, 3, name);
+    assert.equal(h.toasts.length, 1, name);
+  }
+  const h = harness();
+  h.state.report = consoleOn;
+  h.service.start();
+  h.service.awaitConsole(30000);
+  h.state.handoff.fallback();
+  [...h.keys][0]();
   h.runTimeout(2000);
-  assert.equal(h.native.length, 1);
+  assert.equal(h.native.length, 1, "somebody has taken over");
+});
+
+test("the inputs say what the TV is set to, whether or not that device is on", () => {
+  const h = harness();
+  const selected = () =>
+    h.service
+      .getSnapshot()
+      .sources.filter((source) => source.selected)
+      .map(({ type }) => type);
+  h.state.report = { connected: [{ type: "TV", number: 0 }], disconnected: [PS5] };
+  h.state.selected = { type: "HDMI", number: 1 };
+  h.service.load();
+  assert.deepEqual(selected(), ["HDMI"]);
+  assert.equal(
+    h.service.getSnapshot().sources.some(({ active }) => active),
+    false,
+  );
+  h.state.selected = { type: "TV", number: 1 };
+  h.service.load();
+  assert.deepEqual(selected(), ["TV"]);
+  h.state.selected = undefined;
+  h.service.load();
+  assert.deepEqual(selected(), []);
 });
 
 test("HDMI handoff leaves playback idle and cable changes do not open an embedded window", () => {

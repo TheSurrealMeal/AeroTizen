@@ -8,6 +8,7 @@ export const HOME_WATCHER_PATHS = {
   home: "/home",
   inputs: "/inputs",
   leave: "/leave",
+  retire: "/retire",
   shown: "/shown",
   startup: "/startup",
   status: "/",
