@@ -10,6 +10,12 @@ const { createDiagnostics } = loadTypeScript("launcher/src/diagnostics/createDia
 const { createDiagnosticsPrivacy } = loadTypeScript("launcher/src/diagnostics/createDiagnosticsPrivacy.ts");
 const { createDiagnosticsContext } = loadTypeScript("launcher/src/diagnostics/service/createDiagnosticsContext.ts");
 const createHomeMode = serviceFactory("home-mode", "launcher/src/service/createHomeMode.ts");
+const serviceModules = Object.fromEntries(
+  ["createHomeSignal", "createInputMonitor", "createLauncherView", "createTvLog", "createWatcherSession"].map(
+    (name) => ["./" + name, loadTypeScript("launcher/src/service/" + name + ".ts")],
+  ),
+);
+serviceModules["../contracts/tvCheck"] = loadTypeScript("launcher/src/contracts/tvCheck.ts");
 const source = serviceSource("index", "launcher/src/service/index.ts");
 const SELF = "DclHome001.Home";
 
@@ -25,10 +31,12 @@ function harness(options = {}) {
   const statuses = new Map([[SELF, { running: true, visible: false }]]);
   let capability = options.capability === undefined ? true : options.capability;
   let powerState = "on";
+  let inputs = options.inputs;
   let artOptions;
   let artValue = "unknown";
   const stored = options.stored || new Map();
   let heldStorage;
+  let answerMs = 0;
   const preference = options.noPreference
     ? null
     : {
@@ -115,7 +123,7 @@ function harness(options = {}) {
         item.destroyed = true;
       };
       requests.push(item);
-      if (!held.has(options.path)) timer(() => respond(item), 0, 0);
+      if (!held.has(options.path)) timer(() => respond(item), answerMs, 0);
       return req;
     },
     createServer(handler) {
@@ -124,7 +132,8 @@ function harness(options = {}) {
       server.listen = (port, host) => {
         server.port = port;
         server.host = host;
-        if (options.portInUse) server.emit("error", Object.assign(new Error("in use"), { code: "EADDRINUSE" }));
+        const inUse = typeof options.portInUse === "function" ? options.portInUse() : options.portInUse;
+        if (inUse) server.emit("error", Object.assign(new Error("in use"), { code: "EADDRINUSE" }));
         else server.emit("listening");
       };
       server.close = () => {
@@ -172,6 +181,8 @@ function harness(options = {}) {
           if (!options.holdStorage) heldStorage();
         };
       if (name === "url") return url;
+      if (serviceModules[name]) return serviceModules[name];
+      if (name === "os" && options.bootedAt !== undefined) return { uptime: () => (clock - options.bootedAt) / 1000 };
       throw new Error("Unexpected require: " + name);
     },
     Date: { now: () => clock },
@@ -181,10 +192,24 @@ function harness(options = {}) {
     clearInterval: (id) => timers.delete(id),
     tizen: {
       preference,
+      systeminfo: {
+        getCapability: () => options.platform || "9.0",
+        getPropertyValue(property, success, failure) {
+          assert.equal(property, "VIDEOSOURCE");
+          if (!inputs) return failure();
+          const port = ([number, { name, on }]) => ({ type: "HDMI", number: Number(number), editName: name, on });
+          const all = Object.entries(inputs).map(port);
+          return success({ connected: all.filter(({ on }) => on), disconnected: all.filter(({ on }) => !on) });
+        },
+      },
       application: {
-        launch(id, success) {
+        launch(id, success, failure) {
           launches.push({ at: clock, id });
-          statuses.set(SELF, { running: true, visible: true });
+          if (options.launchError) {
+            failure(options.launchError);
+            return;
+          }
+          if (!options.misreportsLauncher) statuses.set(SELF, { running: true, visible: true });
           if (success) success();
         },
       },
@@ -282,8 +307,27 @@ function harness(options = {}) {
     setCapability(value) {
       capability = value;
     },
+    setInput(number, name, on) {
+      inputs = { ...inputs, [number]: { name, on } };
+    },
+    // Shows one app, or Samsung Home or an external input when there is no ID.
+    show(id) {
+      for (const [key, value] of statuses) {
+        if (value.visible) statuses.set(key, { running: true, visible: false });
+      }
+      if (id) statuses.set(id, { running: true, visible: true });
+    },
+    // The TV stops timers in standby, while the clock goes on. After a power cut it corrects the clock.
+    suspend(ms, corrected = false) {
+      clock += ms;
+      if (corrected) options.bootedAt += ms;
+      for (const entry of timers.values()) entry.at += ms;
+    },
     setPowerState(value) {
       powerState = value;
+    },
+    setAnswerTime(ms) {
+      answerMs = ms;
     },
     now: () => clock,
   };
@@ -645,6 +689,361 @@ test("the boot launch leaves an app opened from the launcher on screen", () => {
     h.advance(20000);
     assert.equal(h.launches.length, 0);
   }
+});
+
+// Tizen 10 ends background services and may start them again while an app or input is on screen.
+function restarted(prepare, options = {}) {
+  const stored = new Map();
+  const before = harness({ capability: false, bootedAt: 700000, stored });
+  before.api.onStart();
+  before.advance(4000);
+  before.control("/apps?ids=AppA,AppB");
+  prepare(before);
+  before.advance(200);
+  const after = harness({ capability: false, bootedAt: 700000, stored, ...options });
+  return { before, after };
+}
+
+test("a watcher restarted mid-session leaves an external input on screen", () => {
+  const { after: h } = restarted((before) => before.control("/leave"));
+  h.api.onStart();
+  h.advance(30000);
+  assert.equal(h.launches.length, 0);
+  assert.equal(h.state().leaving, true);
+});
+
+test("a watcher restarted under an open app keeps it and still returns on Home", () => {
+  const { after: h } = restarted((before) => {
+    before.control("/watch?id=AppA");
+    before.statuses.set(SELF, { running: true, visible: false });
+    before.statuses.set("AppA", { running: true, visible: true });
+    before.advance(4000);
+  });
+  h.statuses.set("AppA", { running: true, visible: true });
+  h.api.onStart();
+  h.advance(30000);
+  assert.equal(h.launches.length, 0, "the app stays on screen");
+  h.statuses.set("AppA", { running: true, visible: false });
+  h.advance(3000);
+  assert.equal(h.launches.length, 1, "Home returns to the launcher");
+});
+
+test("a restarted watcher trusts the visible app over the saved one", () => {
+  const { after: h } = restarted((before) => {
+    before.control("/watch?id=AppA");
+    before.statuses.set(SELF, { running: true, visible: false });
+    before.statuses.set("AppA", { running: true, visible: true });
+    before.advance(4000);
+  });
+  h.statuses.set("AppB", { running: true, visible: true });
+  h.api.onStart();
+  h.advance(30000);
+  assert.equal(h.launches.length, 0);
+  assert.equal(h.state().watched, "AppB");
+});
+
+test("a saved session from before a power cut does not stop the boot launch", () => {
+  const { after: h } = restarted((before) => before.control("/leave"), { bootedAt: 990000 });
+  h.api.onStart();
+  h.advance(4000);
+  assert.equal(h.launches.length, 1);
+});
+
+test("a report from the launcher wins over the saved session", () => {
+  const { after: h } = restarted((before) => before.control("/leave"), { holdStorage: true });
+  h.api.onStart();
+  h.control("/home");
+  h.releaseStorage();
+  h.advance(0);
+  assert.equal(h.state().leaving, false);
+});
+
+test("a watched app the TV does not know by that ID hands over to its visible store ID", () => {
+  const h = harness({ capability: false });
+  h.api.onStart();
+  h.advance(4000);
+  h.control("/apps?ids=AppA,3201512006963");
+  h.control("/watch?id=AppA");
+  h.statuses.set(SELF, { running: true, visible: false });
+  h.statuses.set("3201512006963", { running: true, visible: true });
+  h.advance(7000);
+  assert.equal(h.state().watched, "3201512006963");
+  const launches = h.launches.length;
+  h.statuses.set("3201512006963", { running: true, visible: false });
+  h.advance(3000);
+  assert.equal(h.launches.length, launches + 1);
+});
+
+// External inputs look the same as Samsung Home: the launcher is hidden and no app is visible.
+const PS5 = "PlayStation 5";
+const NETFLIX = "3201907018807";
+const YOUTUBE = "111299001912";
+const SAMSUNG_HOME = "com.samsung.tv.csfs";
+
+function tizen10(options = {}) {
+  const h = harness({ capability: false, platform: "10.0", inputs: {}, ...options });
+  h.statuses.set(NETFLIX, { running: false, visible: false });
+  h.statuses.set(YOUTUBE, { running: false, visible: false });
+  if (options.samsungHome) h.statuses.set(SAMSUNG_HOME, options.samsungHome);
+  h.api.onStart();
+  h.advance(4000);
+  h.control("/apps?ids=" + [NETFLIX, YOUTUBE].join(","));
+  h.control("/home");
+  h.advance(60000);
+  assert.equal(h.launches.length, 1, "only the boot launch");
+  return h;
+}
+function openHdmi(h, on = true) {
+  h.setInput(1, PS5, on);
+  h.control("/leave?input=HDMI%3A1");
+  h.show();
+}
+
+test("the launcher returns when the device behind an open input is switched off", () => {
+  const h = tizen10();
+  openHdmi(h, false); // the tile wakes the console
+  h.advance(30000);
+  h.setInput(1, PS5, true);
+  h.advance(3600000);
+  assert.equal(h.launches.length, 1, "nothing covers the game");
+  h.setInput(1, PS5, false);
+  h.advance(5000);
+  h.setInput(1, PS5, true);
+  h.advance(60000);
+  assert.equal(h.launches.length, 1, "a console can drop its signal for a moment");
+  h.setInput(1, PS5, false);
+  h.advance(15000);
+  assert.equal(h.launches.length, 2);
+  assert.equal(h.state().leaving, false);
+});
+
+test("an open input stays while another device is on, the TV is in standby or an app took over", () => {
+  const cable = tizen10({ inputs: { 2: { name: "Cable box", on: true } } });
+  openHdmi(cable);
+  cable.advance(10000);
+  cable.setInput(1, PS5, false);
+  cable.advance(60000);
+  assert.equal(cable.launches.length, 1, "the other device may be on screen");
+
+  const standby = tizen10();
+  openHdmi(standby);
+  standby.advance(10000);
+  standby.setPowerState("standby");
+  standby.setInput(1, PS5, false);
+  standby.advance(60000);
+  assert.equal(standby.launches.length, 1, "the TV is not woken");
+
+  const app = tizen10();
+  openHdmi(app);
+  app.advance(10000);
+  app.show(NETFLIX); // the Netflix button on the remote
+  app.setInput(1, PS5, false);
+  app.advance(60000);
+  assert.equal(app.launches.length, 1);
+  assert.equal(app.state().watched, NETFLIX);
+  app.show();
+  app.advance(3000);
+  assert.equal(app.launches.length, 2, "Home in that app returns to the launcher");
+});
+
+test("a console that is switched on keeps the screen it takes from the launcher or an app", () => {
+  for (const app of [null, NETFLIX]) {
+    const h = tizen10({ inputs: { 1: { name: PS5, on: false } } });
+    if (app) {
+      h.control("/watch?id=" + app);
+      h.show(app);
+      h.advance(20000);
+    }
+    h.setInput(1, PS5, true);
+    h.advance(10000); // its picture takes a while
+    h.show();
+    h.advance(60000);
+    assert.equal(h.launches.length, 1);
+    assert.equal(h.state().input.key, "HDMI:1");
+  }
+});
+
+test("an input picked again in Samsung's Source menu stays on screen", () => {
+  for (const { name, tries } of [
+    { name: PS5, tries: 2 },
+    { name: "Cable box", tries: 3 },
+  ]) {
+    const h = tizen10();
+    h.setInput(1, name, true);
+    h.advance(60000);
+    for (let attempt = 1; attempt <= tries; attempt += 1) {
+      h.show();
+      h.advance(5000);
+      assert.equal(h.launches.length, 1 + Math.min(attempt, tries - 1), name + " " + attempt);
+    }
+    h.advance(60000);
+    assert.equal(h.launches.length, tries);
+  }
+});
+
+test("Home leaves an input only on a TV that has shown it reports Samsung Home", () => {
+  for (const { name, before, after, returns } of [
+    { name: "reported", before: false, after: true, returns: true },
+    { name: "always visible", before: true, after: true, returns: false },
+    { name: "never visible", before: false, after: false, returns: false },
+  ]) {
+    const h = tizen10({ samsungHome: { running: true, visible: before } });
+    openHdmi(h);
+    h.statuses.set(SAMSUNG_HOME, { running: true, visible: before });
+    h.advance(600000);
+    assert.equal(h.launches.length, 1, name + ": nothing covers the game");
+    h.statuses.set(SAMSUNG_HOME, { running: true, visible: after });
+    h.advance(6000);
+    assert.equal(h.launches.length, returns ? 2 : 1, name);
+  }
+});
+
+test("a Samsung Home report that keeps covering a game is not trusted a fourth time", () => {
+  const stored = new Map();
+  const h = tizen10({ stored, samsungHome: { running: true, visible: false } });
+  const misread = () => {
+    const before = h.launches.length;
+    openHdmi(h);
+    h.advance(10000);
+    h.statuses.set(SAMSUNG_HOME, { running: true, visible: true }); // only the volume panel, say
+    for (let wait = 0; wait < 60 && h.launches.length === before; wait += 1) h.advance(100);
+    h.statuses.set(SAMSUNG_HOME, { running: true, visible: false });
+    h.advance(3000);
+    return h.launches.length;
+  };
+  assert.deepEqual([misread(), misread(), misread(), misread(), misread()], [2, 3, 4, 4, 4]);
+  assert.match([...stored.values()].join(), /"rejected":\["com.samsung.tv.csfs"\]/, "also after a restart");
+});
+
+test("Home returns after Samsung starts YouTube in the background, and a loading app is left alone", () => {
+  const h = tizen10();
+  h.show();
+  h.statuses.set(YOUTUBE, { running: true, visible: false });
+  h.advance(4000);
+  assert.equal(h.launches.length, 1, "it may still be loading");
+  h.advance(3000);
+  assert.equal(h.launches.length, 2);
+
+  const slow = tizen10();
+  slow.show();
+  slow.statuses.set(NETFLIX, { running: true, visible: false });
+  slow.advance(4000);
+  slow.show(NETFLIX);
+  slow.advance(60000);
+  assert.equal(slow.launches.length, 1);
+  assert.equal(slow.state().watched, NETFLIX);
+});
+
+test("nothing is launched while the TV is in standby", () => {
+  const h = tizen10();
+  h.setPowerState("standby");
+  h.show();
+  h.advance(60000);
+  assert.equal(h.launches.length, 1);
+  h.setPowerState("on");
+  h.advance(6000);
+  assert.equal(h.launches.length, 2, "the launcher opens once the TV is on");
+});
+
+test("after standby the launcher opens again, unless a console woke the TV", () => {
+  for (const { before, console, launches } of [
+    { before: "/leave", console: false, launches: 2 },
+    { before: "/leave?input=TV", console: false, launches: 2 },
+    { before: "/leave?input=HDMI:1", console: false, launches: 2 },
+    { before: "/watch?id=" + NETFLIX, console: false, launches: 2 },
+    { before: "/watch?id=unknown.App", console: false, launches: 2 },
+    { before: "/leave?input=HDMI:1", console: true, launches: 1 },
+    { before: "/watch?id=" + NETFLIX, console: true, launches: 1 },
+  ]) {
+    const h = tizen10();
+    h.setInput(1, PS5, true);
+    h.control(before);
+    h.show(before.endsWith(NETFLIX) ? NETFLIX : null);
+    h.advance(10000);
+    h.suspend(8 * 3600000);
+    h.setInput(1, PS5, console);
+    h.show();
+    h.advance(20000);
+    assert.equal(h.launches.length, launches, before + (console ? " and a console" : ""));
+  }
+});
+
+test("a corrected clock is not mistaken for standby", () => {
+  for (const ms of [-600000, 600000]) {
+    const h = tizen10({ bootedAt: 990000 });
+    h.control("/watch?id=unknown.App");
+    h.show();
+    h.advance(5000);
+    h.suspend(ms, true);
+    h.advance(60000);
+    assert.equal(h.launches.length, 1, "the open app is kept");
+    h.control("/watch?id=" + NETFLIX);
+    h.show(NETFLIX);
+    h.advance(20000);
+    h.show();
+    h.advance(3000);
+    assert.equal(h.launches.length, 2, "Home still returns at once");
+  }
+});
+
+test("a TV too busy to answer is asked again before the launcher covers anything", () => {
+  const h = tizen10();
+  h.show();
+  h.statuses.set(NETFLIX, "error");
+  h.advance(4000);
+  assert.equal(h.launches.length, 1, "an app may be opening");
+  h.show(NETFLIX);
+  h.advance(20000);
+  assert.equal(h.launches.length, 1);
+  assert.equal(h.state().watched, NETFLIX);
+
+  const failing = tizen10();
+  failing.show();
+  failing.statuses.set(NETFLIX, "error");
+  failing.advance(7000);
+  assert.equal(failing.launches.length, 2, "one failing status does not hold up Home for good");
+});
+
+test("a spare copy of the service takes over when the TV ends the active one", () => {
+  const stored = new Map();
+  let taken = true;
+  const active = tizen10({ stored, bootedAt: 990000 });
+  active.control("/watch?id=" + NETFLIX);
+  active.show(NETFLIX);
+  active.advance(5000);
+  const h = harness({ capability: false, platform: "10.0", stored, bootedAt: 990000, portInUse: () => taken });
+  h.statuses.set(NETFLIX, { running: true, visible: true });
+  h.api.onStart();
+  h.advance(60000);
+  assert.equal(h.requests.length, 0, "the spare copy waits");
+  taken = false;
+  h.advance(10000);
+  assert.equal(h.state().watched, NETFLIX);
+  assert.equal(h.launches.length, 0, "it does not cover the app");
+  h.show();
+  h.advance(5000);
+  assert.equal(h.launches.length, 1);
+});
+
+test("the launcher's reply does not wait for storage", () => {
+  const stored = new Map();
+  const h = tizen10({ stored });
+  h.advance(1000);
+  const before = JSON.stringify([...stored]);
+  h.control("/watch?id=" + NETFLIX);
+  assert.equal(JSON.stringify([...stored]), before);
+  h.advance(100);
+  assert.match([...stored.values()].join(), new RegExp('"watched":"' + NETFLIX));
+});
+
+test("Tizen 10 is asked once for app IDs that it does not know", () => {
+  const h = tizen10();
+  h.control("/apps?ids=abc.App," + NETFLIX);
+  h.requests.length = 0;
+  h.advance(120000);
+  const asked = (id) => h.requests.filter(({ options }) => options.path.endsWith("/" + id)).length;
+  assert.equal(asked("abc.App"), 1);
+  assert.ok(asked(NETFLIX) > 1);
 });
 
 test("Frame TVs leave the boot launch to the guarded watcher", () => {
@@ -1049,11 +1448,11 @@ test("a slow app inventory is asked for a few statuses at a time", () => {
   h.api.onStart();
   const ids = ["slow.a", "slow.b", "slow.c", "slow.d", "slow.e", "slow.f", "slow.g", "slow.h"];
   ids.forEach((id) => h.statuses.set(id, { running: false, visible: false }));
-  h.control("/apps?ids=" + ids.join(","));
-  ids.forEach((id) => h.hold(id));
-  h.advance(3000);
-  h.control();
+  h.advance(3300);
   assert.equal(h.launches.length, 1, "only the boot launch has happened");
+  ids.forEach((id) => h.hold(id));
+  h.control("/apps?ids=" + ids.join(","));
+  h.advance(400);
   const statuses = () => h.requests.filter((item) => ids.some((id) => item.options.path.endsWith("/" + id)));
   assert.equal(statuses().length, 4, "at most four status requests in flight");
   h.respond(h.pendingRequest("slow.a"));
@@ -1080,6 +1479,305 @@ test("a slow app inventory is asked for a few statuses at a time", () => {
   h.advance(1000);
   assert.equal(h.launches.length, 1, "a stalled inventory never launches on a guess");
   h.api.onExit();
+});
+
+const PRIME = "3201910019365";
+const DISNEY = "3201901017640";
+// Netflix, opened from the launcher, has been on screen for a while.
+function inNetflix(options) {
+  const h = tizen10(options);
+  [PRIME, DISNEY].forEach((id) => h.statuses.set(id, { running: false, visible: false }));
+  h.control("/apps?ids=" + [NETFLIX, YOUTUBE, PRIME, DISNEY].join(","));
+  h.advance(20000);
+  h.control("/watch?id=" + NETFLIX);
+  h.show(NETFLIX);
+  h.advance(60000);
+  assert.equal(h.launches.length, 1);
+  return h;
+}
+
+test("an app opened with its button on the remote during another app is left alone while it loads", () => {
+  for (const loadingMs of [0, 1000, 4000]) {
+    const h = inNetflix();
+    h.show();
+    h.statuses.set(PRIME, { running: true, visible: false });
+    h.advance(loadingMs);
+    h.show(PRIME);
+    h.advance(120000);
+    assert.equal(h.launches.length, 1, `Prime Video took ${loadingMs} ms to load`);
+    assert.equal(h.state().watched, PRIME);
+    h.show();
+    h.advance(3000);
+    assert.equal(h.launches.length, 2, "Home in the second app returns");
+  }
+});
+
+test("an app that never finishes loading does not hold Home for ever", () => {
+  const h = inNetflix();
+  h.show();
+  h.statuses.set(PRIME, { running: true, visible: false });
+  h.advance(4500);
+  assert.equal(h.launches.length, 1);
+  h.advance(2000);
+  assert.equal(h.launches.length, 2);
+});
+
+test("Home from an app is not held up by an app that Samsung Home starts in the background", () => {
+  const h = inNetflix();
+  h.show();
+  h.advance(600);
+  h.statuses.set(YOUTUBE, { running: true, visible: false });
+  h.advance(1700);
+  assert.equal(h.launches.length, 2);
+});
+
+test("an app that comes on screen after the last scan is seen before the launcher opens", () => {
+  const h = inNetflix();
+  h.statuses.set(DISNEY, { running: true, visible: false }); // still running from earlier
+  h.advance(60000);
+  h.show();
+  h.advance(1300);
+  h.show(DISNEY);
+  h.advance(60000);
+  assert.equal(h.launches.length, 1);
+  assert.equal(h.state().watched, DISNEY);
+});
+
+test("Home returns on a TV that takes over a second for every answer", () => {
+  for (const ms of [700, 1200, 1400]) {
+    const h = inNetflix();
+    h.setAnswerTime(ms);
+    h.advance(30000);
+    assert.equal(h.launches.length, 1);
+    h.show();
+    h.advance(12000);
+    assert.equal(h.launches.length, 2, `${ms} ms an answer`);
+  }
+});
+
+test("a long app list on a sluggish TV is asked in parts, not from the start each time", () => {
+  const h = inNetflix();
+  const others = Array.from({ length: 40 }, (_, index) => String(3202000000001 + index));
+  others.forEach((id) => h.statuses.set(id, { running: false, visible: false }));
+  h.control("/apps?ids=" + [NETFLIX, YOUTUBE, PRIME, DISNEY, ...others].join(","));
+  h.setAnswerTime(200);
+  h.advance(30000);
+  h.show();
+  h.advance(4500);
+  assert.equal(h.launches.length, 2, "Home does not wait out the time a loading app would get");
+});
+
+test("Home returns on a TV that does not know the launcher or always calls it visible", () => {
+  for (const answer of [undefined, { running: true, visible: true }]) {
+    const h = harness({ capability: false, platform: "10.0", inputs: {}, misreportsLauncher: true });
+    if (answer) h.statuses.set(SELF, answer);
+    else h.statuses.delete(SELF);
+    h.statuses.set(NETFLIX, { running: false, visible: false });
+    h.api.onStart();
+    h.advance(3500);
+    h.control("/apps?ids=" + NETFLIX);
+    h.control("/shown");
+    h.advance(60000);
+    assert.equal(h.launches.length, 1, "nothing covers the launcher");
+    for (const count of [2, 3]) {
+      h.control("/watch?id=" + NETFLIX);
+      h.control("/hidden");
+      h.statuses.set(NETFLIX, { running: true, visible: true });
+      h.advance(60000);
+      assert.equal(h.launches.length, count - 1, "Netflix stays on screen");
+      h.statuses.set(NETFLIX, { running: true, visible: false });
+      for (let ms = 0; ms < 7000 && h.launches.length < count; ms += 250) h.advance(250);
+      h.control("/home");
+      h.advance(20000);
+      assert.equal(h.launches.length, count);
+    }
+  }
+});
+
+test("a TV that always calls the launcher hidden does not make it reopen for ever", () => {
+  const h = harness({ capability: false, platform: "10.0", inputs: {}, misreportsLauncher: true });
+  h.api.onStart();
+  h.advance(3000);
+  h.control("/shown");
+  h.advance(600000);
+  assert.ok(h.launches.length <= 2, `opened ${h.launches.length} times while it was on screen`);
+  const before = h.launches.length;
+  h.control("/hidden");
+  h.advance(1500);
+  h.control("/home");
+  h.advance(60000);
+  assert.equal(h.launches.length, before + 1, "Home on the launcher returns");
+  assert.ok(h.state().guard.history.some((item) => /is misreported/.test(item.detail)));
+});
+
+test("a lost message from the launcher page changes nothing on a TV that reports correctly", () => {
+  const h = tizen10();
+  h.control("/shown");
+  h.advance(20000);
+  h.show(); // Samsung Home, but the page was stopped before it could say so
+  h.advance(3000);
+  assert.equal(h.launches.length, 2);
+});
+
+test("the launcher page tells the helper about a console where the TV does not", () => {
+  const report = (on) =>
+    "/inputs?list=" + encodeURIComponent(JSON.stringify([{ type: "HDMI", number: 1, editName: PS5, on }]));
+  for (const told of [true, false]) {
+    const h = harness({ capability: false, platform: "10.0" });
+    h.api.onStart();
+    h.advance(4000);
+    h.control("/home");
+    if (told) h.control(report(false));
+    h.advance(20000);
+    if (told) h.control(report(true));
+    h.advance(8000);
+    h.show(); // the console switches the TV to its own input
+    h.advance(20000);
+    assert.equal(h.launches.length, told ? 1 : 2);
+    const check = h.control("/check");
+    assert.equal(check.inputs_readable, false);
+    assert.deepEqual(check.inputs, told ? [{ key: "HDMI:1", name: PS5, console: true, on: true }] : null);
+  }
+  const h = tizen10({ inputs: { 1: { name: PS5, on: false } } });
+  h.control(report(true));
+  assert.equal(h.control("/check").inputs[0].on, false, "the TV's own answer wins");
+  for (const list of ["", "nonsense", "{}", "[null]", "x".repeat(5000)]) h.control("/inputs?list=" + list);
+  h.control("/inputs");
+});
+
+test("the TV check tells the common failures apart", () => {
+  const lines = (h) => h.control("/check").history.map((item) => item.detail);
+  const refused = harness({
+    capability: false,
+    platform: "10.0",
+    launchError: { name: "SecurityError", message: "Denied" },
+  });
+  refused.api.onStart();
+  refused.advance(5000);
+  assert.ok(lines(refused).includes("the TV refused to open the launcher: Denied"));
+
+  const blind = harness({ capability: false, platform: "10.0" });
+  blind.api.onStart();
+  blind.advance(9000);
+  assert.equal(lines(blind).filter((line) => line === "inputs cannot be read by the helper").length, 1);
+
+  const h = inNetflix({ inputs: { 1: { name: PS5, on: false } } });
+  h.show();
+  h.advance(5000);
+  h.control("/home");
+  const story = lines(h);
+  for (const line of [
+    `opened ${NETFLIX}`,
+    `${NETFLIX} is on screen`,
+    `${NETFLIX} is running, not on screen`,
+    `home pressed in ${NETFLIX}`,
+    `${SELF} is on screen`,
+    "HDMI:1 PlayStation 5 is off",
+    "launcher came to the front",
+  ])
+    assert.ok(story.includes(line), line);
+  const check = h.control("/check");
+  assert.equal(check.platform, 10);
+  assert.equal(check.answers.missing, 0);
+  assert.deepEqual(
+    check.samsung_home.map((item) => item.state),
+    ["unknown", "unknown"],
+  );
+  h.statuses.set(NETFLIX, "error");
+  h.control("/watch?id=" + NETFLIX);
+  h.show();
+  h.advance(3000);
+  assert.ok(lines(h).includes(`${NETFLIX} gets no answer from the TV`));
+});
+
+test("everything the helper logs survives the filter of a log report", () => {
+  let saved = "[]";
+  const h = inNetflix({
+    inputs: { 1: { name: PS5, on: false } },
+    diagnosticsStorage: { load: (done) => done(null, saved), save: (value, done) => ((saved = value), done()) },
+  });
+  h.show();
+  h.statuses.set(PRIME, { running: true, visible: false });
+  h.advance(1000);
+  h.show(PRIME);
+  h.advance(5000);
+  h.setInput(1, PS5, true);
+  h.show();
+  h.advance(5000);
+  h.setInput(1, PS5, false);
+  h.advance(20000);
+  h.suspend(3600000);
+  h.advance(20000);
+  let report;
+  h.servers[0].handler(
+    { method: "GET", url: "/diagnostics/logs", headers: { "x-aerotizen-diagnostics": "1" } },
+    { writeHead() {}, end: (value) => (report = JSON.parse(value)) },
+  );
+  const { records } = report;
+  assert.ok(records.length > 25, `${records.length} records`);
+  assert.deepEqual(
+    records.filter((item) => item.event === "diagnostic.unknown"),
+    [],
+  );
+  for (const { data, event } of records) {
+    assert.ok(!Object.values(data).includes(null), `${event} lost a value: ${JSON.stringify(data)}`);
+    assert.notEqual(data.reason, "detail_omitted", `${event} lost its reason`);
+  }
+  assert.doesNotMatch(JSON.stringify(records), /PlayStation|3201907018807|3201910019365/, "names stay on the TV");
+  const has = (event, wanted) =>
+    assert.ok(
+      records.some(
+        (item) => item.event === event && Object.entries(wanted).every(([key, value]) => item.data[key] === value),
+      ),
+      event + " " + JSON.stringify(wanted),
+    );
+  has("app.visibility", { status: "confirmed", reason: "on" });
+  has("app.visibility", { status: "unconfirmed", app_id: SELF });
+  has("app.visibility", { status: "unavailable", app_id: SAMSUNG_HOME, action: "samsung_home", line: 1 });
+  has("watcher.capability", { action: "hdmi", line: 1, reason: "on", status: "confirmed" });
+  has("watcher.checking", { action: "watch" });
+  has("handoff.accepted", { action: "hdmi", line: 1 });
+  has("watcher.unwatched", { action: "hdmi", line: 1, reason: "off" });
+  has("watcher.launch", { reason: "off" });
+  has("watcher.capability", { action: "status", reason: "on", code: 3600 });
+  has("app.launch_accepted", { app_id: SELF });
+});
+
+test("what happened before the TV restarted the service stays on the TV check page", () => {
+  const { after: h } = restarted((before) => {
+    before.control("/watch?id=AppA");
+    before.statuses.set(SELF, { running: true, visible: false });
+    before.statuses.set("AppA", { running: true, visible: true });
+    before.advance(4000);
+  });
+  h.statuses.set("AppA", { running: true, visible: true });
+  h.api.onStart();
+  h.advance(4000);
+  const details = h.control("/check").history.map((item) => item.detail);
+  assert.equal(details.filter((line) => line === "opened AppA").length, 1);
+  assert.ok(details.some((line) => /^helper started/.test(line)));
+  assert.ok(details.indexOf("opened AppA") < details.lastIndexOf("carried on with AppA"));
+});
+
+test("an answer that keeps flipping does not push everything else out of the log", () => {
+  const { createTvLog } = serviceModules["./createTvLog"];
+  let clock = 0;
+  const facts = [];
+  const log = createTvLog(
+    (fact) => facts.push(fact.detail),
+    () => clock,
+  );
+  for (let i = 0; i < 1000; i += 1) {
+    clock += 50;
+    log.app(NETFLIX, { running: true, visible: i % 2 === 0 }, false, 5, true);
+  }
+  assert.equal(facts.length, 40);
+  clock += 61000;
+  log.app(NETFLIX, null, true, 5, true);
+  assert.equal(facts.length, 41, "it goes on after a minute");
+  log.app("Other", { running: true, visible: false }, false, 5, false);
+  assert.equal(facts.length, 41, "of other apps only the one on screen matters");
+  assert.deepEqual(log.stats(), { answered: 1002, average_ms: 5, missing: 0, slowest_ms: 5 });
 });
 
 const INVENTORY_IDS = ["inv.a", "inv.b", "inv.c", "inv.d", "inv.e", "inv.f", "inv.g", "inv.h"];

@@ -1,0 +1,57 @@
+.failure {
+  --settings-hint-margin: 20px 0 0;
+}
+
+.facts {
+  margin: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--settings-divider);
+  font-size: 19px;
+  line-height: 1.45;
+}
+
+.fact {
+  display: flex;
+}
+
+.name {
+  flex: 0 0 170px;
+  color: var(--settings-subtitle);
+}
+
+.value {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.lines {
+  margin: 0;
+  padding: 14px 0 0;
+  list-style: none;
+  column-count: 2;
+  font-size: 17px;
+  line-height: 1.35;
+}
+
+.line {
+  display: flex;
+  padding: 2px 0;
+  break-inside: avoid;
+
+  &[data-kind="launch"] {
+    font-weight: 600;
+  }
+}
+
+.time {
+  flex: 0 0 78px;
+  color: var(--settings-subtitle);
+}
+
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+  overflow-wrap: break-word;
+}

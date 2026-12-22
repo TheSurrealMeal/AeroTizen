@@ -197,9 +197,11 @@ function watcherHarness() {
             ? loadTypeScript("launcher/src/service/createHomeMode.ts").default
             : name === "./home-store"
               ? (tz, ready) => ready(null, false)
-              : name === "./protocol"
-                ? loadTypeScript("launcher/src/service/protocol.ts")
-                : require(name),
+              : name === "./protocol" || name.startsWith("./create")
+                ? loadTypeScript("launcher/src/service/" + name.slice(2) + ".ts")
+                : name === "../contracts/tvCheck"
+                  ? loadTypeScript("launcher/src/contracts/tvCheck.ts")
+                  : require(name),
     module: { exports: {} },
     tizen: { application: { launch: (id) => launches.push(id) } },
     Date: { now: () => now },

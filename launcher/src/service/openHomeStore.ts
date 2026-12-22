@@ -7,7 +7,6 @@ import type { HomePreference } from "./createHomeMode";
 const PRIVATE_DIRECTORY = "wgt-private";
 const FILE_URI_PREFIX = "file://";
 const ROUTING_FILENAME = "aerotizen-home-routing-v1.json";
-const MAX_ROUTING_BYTES = 4096;
 const MAX_ROUTING_CHARACTERS = 4096;
 const PRIVATE_FILE_MODE = 0o600;
 const FILE_NOT_FOUND = "ENOENT";
@@ -20,6 +19,7 @@ const openHomeStore = (
   host: DiagnosticsStorageHost | null,
   ready: (store: HomePreference | null, failed: boolean) => void,
   filename = ROUTING_FILENAME,
+  maxCharacters = MAX_ROUTING_CHARACTERS,
 ) => {
   if (!host?.filesystem?.resolve) {
     ready(null, false);
@@ -49,13 +49,13 @@ const openHomeStore = (
               }
             },
             getValue: () => {
-              if (fs.statSync(path).size > MAX_ROUTING_BYTES) {
+              if (fs.statSync(path).size > maxCharacters) {
                 throw new Error("Home mode file too large");
               }
               return fs.readFileSync(path, "utf8");
             },
             setValue: (_key, value) => {
-              if (value.length > MAX_ROUTING_CHARACTERS) {
+              if (value.length > maxCharacters) {
                 throw new Error("Home mode value too large");
               }
               const temporary = path + "." + Date.now() + "-" + Math.random().toString(16).slice(2);

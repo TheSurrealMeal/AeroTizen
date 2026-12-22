@@ -17,6 +17,9 @@ import { SettingsHelp } from "../SettingsHelp/SettingsHelp";
 
 import styles from "./SettingsDrawer.module.css";
 
+// These two describe the launcher. The others customise it.
+const APP_CATEGORIES: readonly Category[] = ["about", "check"];
+
 // Categories and remote behaviour are shared by both appearance themes.
 export const SettingsDrawer = ({ panes }: { panes: Record<Category, ComponentChildren> }) => {
   const {
@@ -79,7 +82,11 @@ export const SettingsDrawer = ({ panes }: { panes: Record<Category, ComponentChi
       <div class={styles.main} data-settings-drawer="main" ref={categoryContent} hidden={!state.expanded}>
         <SettingsHeading
           class={styles.contentHead}
-          kicker={state.category === "about" ? FIXED_NAMES.appName.toUpperCase() : t("settings.drawer.customisation")}
+          kicker={
+            APP_CATEGORIES.includes(state.category)
+              ? FIXED_NAMES.appName.toUpperCase()
+              : t("settings.drawer.customisation")
+          }
           title={active ? t(active.title) : ""}
           data-settings-title
         >

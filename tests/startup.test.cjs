@@ -40,6 +40,9 @@ function harness(mode = "deferred", saved = ["youtube.id"]) {
       if (timer.delay === delay && timers.delete(id)) timer.callback();
     }
   };
+  const inputListeners = [];
+  const reportedInputs = [];
+  let inputSources = [];
   const A = {
     config: launcherConfig,
     applyBackground() {},
@@ -65,9 +68,21 @@ function harness(mode = "deferred", saved = ["youtube.id"]) {
     clock: { start() {}, tick: () => calls.push("clock-tick") },
     network: { start() {} },
     weather: { start() {} },
-    inputs: { start() {} },
+    inputs: {
+      start() {},
+      getSnapshot: () => ({ sources: inputSources }),
+      subscribe(listener) {
+        inputListeners.push(listener);
+        return () => inputListeners.splice(inputListeners.indexOf(listener), 1);
+      },
+    },
     settingsUi: { isOpen: () => false },
-    homewatch: { start() {}, reportApps() {}, reportStartup() {} },
+    homewatch: {
+      start() {},
+      reportApps() {},
+      reportInputs: (sources) => reportedInputs.push(sources),
+      reportStartup() {},
+    },
     homeScreen: {
       render() {
         calls.push("render");
@@ -113,6 +128,12 @@ function harness(mode = "deferred", saved = ["youtube.id"]) {
     data,
     events,
     document,
+    inputListeners,
+    reportedInputs,
+    setInputs(sources) {
+      inputSources = sources;
+      inputListeners.forEach((listener) => listener());
+    },
     runTimers,
     reply: (list) => reply(list),
     fail: () => reject(),
@@ -273,4 +294,15 @@ test("diagnostics stay bounded and tolerate unavailable launch APIs", () => {
   assert.equal(trace.last_launch.operation.length, 96);
   assert.equal(trace.last_launch.data.entry_point.length, 48);
   assert.ok(JSON.stringify(trace).length <= 4096);
+});
+
+test("devices that come on are reported to the helper until the launcher is disposed", () => {
+  const h = harness();
+  const dispose = h.boot();
+  h.discover();
+  const sources = [{ type: "HDMI", number: 1, connected: true }];
+  h.setInputs(sources);
+  assert.deepEqual(h.reportedInputs, [sources]);
+  dispose();
+  assert.equal(h.inputListeners.length, 0);
 });

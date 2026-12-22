@@ -7,6 +7,14 @@ export const launcherConfig: LauncherConfig = {
 
   STORAGE_KEY: "aerotizen.settings.v1",
 
+  // This build is made for one TV. A published release would replace it, so it does not offer one.
+  AUTOMATIC_UPDATE_CHECK: false,
+
+  // First-launch settings for an entry-level TV: no animations, apps and inputs on one screen, only
+  // inputs with a device, and no weather, which sends the TV's internet address to a location
+  // service. All stay in Settings.
+  DEFAULTS: { performanceMode: true, homeCardColumns: 5, hideDisconnectedHdmi: true, showWeather: false },
+
   // Remote control key codes (Tizen TV).
   KEY: {
     LEFT: 37,
@@ -21,7 +29,7 @@ export const launcherConfig: LauncherConfig = {
   },
 
   // Apps placed on the home grid the first time, by name prefix, in this order.
-  DEFAULT_HOME_APPS: ["youtube", "netflix", "prime video", "stremio", "spotify"],
+  DEFAULT_HOME_APPS: ["youtube", "netflix", "prime video", "disney+", "stremio", "spotify"],
 
   // Real user apps: Samsung-store packages (10-char ids) plus the preinstalled streamers,
   // which the TV's local API knows by their store ids. getAppsInfo() returns ~470 entries;

@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.7.101 (2026-12-22)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release.
+
+
+### Features
+
+* **settings:** add a TV check page that shows what the TV tells the launcher, in one photo
+* **service:** log what the TV answers about apps, inputs, power and Samsung Home, in terms that log reports let through
+
+
+### Bug Fixes
+
+* **service:** leave an app alone when it is opened with its button on the remote during another app
+* **service:** return from Home on a TV that takes more than 0.7 seconds for each answer
+* **service:** return from Home on a TV that does not know the launcher, or always gives the same answer about it
+* **service:** stop reopening the launcher every two seconds on a TV that calls it hidden while it is on screen
+* **service:** take a last look at running apps before the launcher opens
+* **launcher:** tell the service which HDMI devices are on, for a TV that does not tell a background service
+
+## 3.7.100 (2026-12-21)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release.
+
+
+### Bug Fixes
+
+* **launcher:** let the TV start the background service (`allow.bgservice`)
+* **launcher:** open an app or input within 4 seconds when the service does not answer
+* **service:** remember what is on screen when the TV restarts the service, and take over when it ends the active copy
+* **service:** give way to a console that is switched on, and return when the device behind an open input is switched off
+* **service:** never open the launcher while the TV is in standby, and open it again afterwards
+* **service:** return from Home when Samsung starts YouTube in the background
+* **service:** leave an app alone while it is still loading or the TV is too busy to answer
+* **service:** answer the launcher before writing to storage
+
+
+### Performance
+
+* **service:** ask the TV for far fewer app statuses
+* **launcher:** start without animations, unused HDMI ports, weather and automatic update checks
+
 ## [3.7.0](https://github.com/helalaou/AeroTizen/compare/launcher-v3.6.0...launcher-v3.7.0) (2026-12-15)
 
 

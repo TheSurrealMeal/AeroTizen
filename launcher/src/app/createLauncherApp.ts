@@ -77,12 +77,17 @@ export const createLauncherApp = (
   let home: MountedView<HomeBridge> | undefined;
   let editor: MountedView<SettingsBridge> | undefined;
   let disposed = false;
+  const checkForUpdates = () => {
+    if (runtime.config.AUTOMATIC_UPDATE_CHECK !== false) {
+      void updates.check();
+    }
+  };
   const visibility = () => {
     if (document.hidden) {
       home?.bridge.blur();
     } else {
       home?.bridge.focus();
-      void updates.check();
+      checkForUpdates();
     }
   };
   const dispose = () => {
@@ -116,7 +121,7 @@ export const createLauncherApp = (
     runtime.settingsUi = editor.bridge;
     document.addEventListener("visibilitychange", visibility);
     if (!document.hidden) {
-      void updates.check();
+      checkForUpdates();
     }
     return { dispose, home: home.bridge, settings: editor.bridge };
   } catch (error) {

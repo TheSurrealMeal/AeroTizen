@@ -30,6 +30,7 @@ import type { Navigation } from "../shared/navigation/createNavigation";
 import type { MutableStore, Store } from "../shared/state/createStore";
 
 import type { Category, SettingsDrawerState } from "./layout/categories";
+import type { TvCheck } from "./services/createTvCheck";
 import type { ColourChannel, ColourPickerDraft } from "./state/colourPicker";
 export interface SettingsInventorySnapshot {
   readonly apps: readonly Readonly<InstalledApp>[];
@@ -57,6 +58,7 @@ export interface SettingsServices {
   openStore(): void;
   previewBackground(preview: BackgroundPreview | null): void;
   searchLocations(query: string, done: (results: WeatherLocation[] | null) => void): () => void;
+  tvCheck: TvCheck;
   useSamsungHome(): void;
   weather: Store<WeatherSnapshot>;
 }

@@ -13,7 +13,14 @@ const ROUTING_FILE = "wgt-private/aerotizen-home-routing-v1.json";
 const MAX_ROUTING_BYTES = 4_096;
 const ROUTING_READ_TIMEOUT_MS = 500;
 const WATCHER_REQUEST_TIMEOUT_MS = 1_500;
+// Longest a tap waits for HomeWatcher on TVs that end background services.
+const STOPPED_WATCHER_WAIT_MS = 4_000;
+const BACKGROUND_STOP_PLATFORM = 10;
+const PLATFORM_VERSION_KEY = "http://tizen.org/feature/platform.version";
 const VIEWER_FOCUS_CHECK_MS = 2_100;
+// A 2026 entry-level TV needs longer to bring Samsung's viewer to the front.
+const SLOW_VIEWER_FOCUS_CHECK_MS = 5_000;
+const LIVE_TV_INPUT = "TV";
 const TRANSACTION_PATTERN = /^[a-f0-9]{32}$/;
 const BASELINE_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const HTTP_SUCCESS = { minimum: 200, maximumExclusive: 300 } as const;
@@ -43,6 +50,7 @@ export interface NativeNavigationTizen {
   };
   ApplicationControl?: new (operation: string) => unknown;
   filesystem?: ReadonlyTizenFilesystem;
+  systeminfo?: { getCapability(key: string): unknown };
   tvwindow?: {
     setSource?(source: unknown, ready: () => void, failed: (error?: unknown) => void, target: string): void;
   };
@@ -84,6 +92,11 @@ const errorText = (value: unknown) => {
 };
 const failureText = (value: unknown) =>
   typeof value === "string" || typeof value === "number" ? value : errorText(value);
+// The port lets HomeWatcher notice when the device behind it is switched off.
+const inputName = (source: unknown) => {
+  const { type, number } = record(source) || {};
+  return typeof type === "string" && typeof number === "number" ? type + ":" + number : LIVE_TV_INPUT;
+};
 const nativeRouting = (value: unknown) => {
   const routing = record(value);
   return (
@@ -178,6 +191,42 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
       task.finish(() => failed?.("setup"));
     }
   };
+  const watcherMayStop = () => {
+    try {
+      return parseFloat(String(tizen?.systeminfo?.getCapability(PLATFORM_VERSION_KEY))) >= BACKGROUND_STOP_PLATFORM;
+    } catch {
+      return false;
+    }
+  };
+  // Tizen 10 can stop HomeWatcher at any time. Opening something matters more than watching it, and
+  // a restarted watcher works out what is on screen by itself.
+  const afterWatcher = (
+    ask: (ready: () => void, failed: AppFailure) => void,
+    ready: () => void,
+    failed: AppFailure,
+  ) => {
+    const optional = watcherMayStop();
+    let wait: number | undefined;
+    const task = own(() => {
+      if (wait !== undefined) {
+        host.clearTimeout(wait);
+      }
+    });
+    if (optional) {
+      wait = host.setTimeout(() => task.finish(ready), STOPPED_WATCHER_WAIT_MS);
+    }
+    ask(
+      () => task.finish(ready),
+      (reason, detail, error) =>
+        task.finish(() => {
+          if (optional && !cancelled(reason)) {
+            ready();
+          } else {
+            failed(reason, detail, error);
+          }
+        }),
+    );
+  };
   const rearmWatcher = () => {
     if (disposed || !tizen) {
       return;
@@ -240,11 +289,11 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
     const failure = WATCHER_FAILURES[stage];
     failed(failure.reason, runtime.translate(failure.message));
   };
-  const requestLeave = (ready: () => void, failed: AppFailure) => {
+  const requestLeave = (path: string, ready: () => void, failed: AppFailure) => {
     if (runtime.homewatch.request) {
       const task = own();
       runtime.homewatch.request(
-        WATCHER_PATHS.leave,
+        path,
         (status) =>
           task.finish(() => {
             if (record(status)?.leaving !== true) {
@@ -265,7 +314,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
       return;
     }
     requestWatcher(
-      WATCHER_PATHS.leave,
+      path,
       (status) => {
         if (status < HTTP_SUCCESS.minimum || status >= HTTP_SUCCESS.maximumExclusive) {
           failed("HomeWatcher HTTP " + status, runtime.translate("handoff.watcherHttp", { status }));
@@ -276,15 +325,16 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
       (stage) => watcherFailed(stage, failed),
     );
   };
-  const leaveBeforeLaunch = (ready: () => void, failed: AppFailure) => {
+  const leaveBeforeLaunch = (ready: () => void, failed: AppFailure, input?: string) => {
     if (disposed) {
       return;
     }
+    const path = WATCHER_PATHS.leave + (input ? "?input=" + encodeURIComponent(input) : "");
     readNativeHome((confirmed) => {
       if (confirmed) {
         ready();
       } else {
-        requestLeave(ready, failed);
+        afterWatcher((accepted, denied) => requestLeave(path, accepted, denied), ready, failed);
       }
     });
   };
@@ -325,7 +375,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
   return {
     commands: {
       resume: rearmWatcher,
-      suspendForExternal: leaveBeforeLaunch,
+      suspendForExternal: (ready, failed) => leaveBeforeLaunch(ready, failed),
       prepareAppLaunch(appId, ready, failed) {
         if (disposed) {
           return;
@@ -335,12 +385,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
             ready();
             return;
           }
-          const task = own();
-          runtime.homewatch.watch(
-            appId,
-            () => task.finish(ready),
-            (reason, detail, error) => task.finish(() => failed(reason, detail, error)),
-          );
+          afterWatcher((accepted, denied) => runtime.homewatch.watch(appId, accepted, denied), ready, failed);
         });
       },
       openSamsungHome() {
@@ -434,6 +479,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
             focus.cancel();
             return;
           }
+          const focusCheckMs = watcherMayStop() ? SLOW_VIEWER_FOCUS_CHECK_MS : VIEWER_FOCUS_CHECK_MS;
           focusTimer = host.setTimeout(() => {
             focusTimer = undefined;
             focus.finish(() => {
@@ -448,7 +494,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
                   : runtime.translate("handoff.liveTvNoFocus"),
               );
             });
-          }, VIEWER_FOCUS_CHECK_MS);
+          }, focusCheckMs);
         };
         const launch = () => {
           if (!active()) {
@@ -457,7 +503,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
           document.addEventListener("visibilitychange", visibilityChanged);
           launchNativeApp(TV_VIEWER_APP_ID, accepted, failed, active);
         };
-        leaveBeforeLaunch(() => {
+        const leave = () => {
           if (!active()) {
             return;
           }
@@ -501,7 +547,8 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
           } catch (error) {
             failed(SOURCE_SELECTION_FAILURE, runtime.translate("handoff.tunerUnavailable"), errorName(error));
           }
-        }, failed);
+        };
+        leaveBeforeLaunch(leave, failed, hdmi ? inputName(source) : LIVE_TV_INPUT);
         return true;
       },
     },

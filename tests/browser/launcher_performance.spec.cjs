@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
         JSON.stringify({
           home: ["demo0", "demo1", "demo2"],
           background: "aurora",
+          performanceMode: false,
           showWeather: false,
         }),
       );

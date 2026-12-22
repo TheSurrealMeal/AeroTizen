@@ -59,6 +59,7 @@ const compileRuntimeScript = async ({
           "http",
           "https",
           "crypto",
+          "os",
           "url",
           ...Object.keys(SERVICE_ENTRIES).map((name) => "./" + name),
           "../js/build-info",

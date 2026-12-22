@@ -10,6 +10,7 @@ const healthy = { homeControl: { protocol: 1, app_id: "Home", mode: "watcher" },
 function harness(options = {}) {
   const calls = [],
     requests = [],
+    informed = [],
     messages = [],
     events = {},
     windowEvents = {},
@@ -74,6 +75,8 @@ function harness(options = {}) {
   }
   XMLHttpRequest.prototype.open = function (method, url) {
     this.url = url;
+    // One-way reports expect no answer, so they are kept apart from the requests that a test answers.
+    if (/\/(hidden|shown|inputs\?.*)$/.test(url)) informed.push(requests.pop());
   };
   XMLHttpRequest.prototype.send = function () {
     options.onSend?.(this, requests.length);
@@ -140,6 +143,7 @@ function harness(options = {}) {
     A,
     calls,
     requests,
+    informed,
     messages,
     document,
     events,
@@ -431,6 +435,81 @@ test("an app launch waits for its recovered watch acknowledgement", async () => 
   assert.equal(launches, 1);
 });
 
+test("Tizen 10 opens an app even when a stopped watcher never answers, and older TVs do not", () => {
+  for (const [version, expected] of [
+    ["10.0", ["Netflix"]],
+    ["9.0", []],
+  ]) {
+    const h = harness({ version, native: true, apps: true });
+    h.A.apps.launch({ id: "Netflix", name: "Netflix" });
+    h.advance(3999);
+    assert.deepEqual(
+      h.calls.filter((call) => !call.service).map((call) => call.id),
+      [],
+      "a working watcher gets time to answer",
+    );
+    h.advance(1);
+    assert.deepEqual(
+      h.calls.filter((call) => !call.service).map((call) => call.id),
+      expected,
+    );
+  }
+});
+
+test("a restarted service that lost the installed apps gets them again on return", () => {
+  for (const { apps, resent } of [
+    { apps: [], resent: true },
+    { apps: ["AppA"], resent: false },
+    { apps: undefined, resent: false },
+  ]) {
+    const h = harness({ version: "10.0" });
+    h.A.homewatch.reportApps(["AppA"]);
+    h.requests[0].reply();
+    h.document.hidden = false;
+    h.events.visibilitychange();
+    assert.match(h.requests[1].url, /\/home$/);
+    h.requests[1].reply({ ...healthy, apps });
+    assert.equal(h.requests.length, resent ? 3 : 2);
+    if (resent) assert.match(h.requests[2].url, /\/apps\?ids=AppA$/);
+  }
+});
+
+test("the page tells the helper when it goes and which devices are on", () => {
+  const h = harness({ version: "10.0" });
+  const told = () => h.informed.map((request) => decodeURIComponent(request.url.split(":47790")[1]));
+  const playStation = (on) => '/inputs?list=[{"type":"HDMI","number":1,"editName":"PlayStation 5","on":' + on + "}]";
+  const sources = (connected) => [
+    { type: "TV", number: 1 },
+    { type: "HDMI", number: 1, editName: "PlayStation 5", connected },
+  ];
+  h.document.hidden = false;
+  h.A.homewatch.reportInputs(sources(false)); // before the helper runs
+  h.A.homewatch.start();
+  h.requests[0].reply();
+  assert.deepEqual(
+    told(),
+    [playStation(false), "/shown", playStation(false)],
+    "a helper that just started is told again",
+  );
+  h.A.homewatch.reportInputs(sources(false));
+  assert.equal(told().length, 3, "nothing new to tell");
+  h.A.homewatch.reportInputs(sources(true));
+  assert.equal(told().at(-1), playStation(true));
+  h.document.hidden = true;
+  h.events.visibilitychange();
+  assert.equal(told().at(-1), "/hidden");
+  h.informed.forEach((request) => request.fail?.());
+  assert.equal(h.requests.length, 1, "a lost message starts nothing");
+  h.document.hidden = false;
+  h.events.visibilitychange();
+  h.requests.at(-1).reply({ apps: ["app"] });
+  assert.equal(told().at(-1), playStation(true), "what changed meanwhile is sent on return");
+  const count = told().length;
+  h.A.homewatch.dispose();
+  h.A.homewatch.reportInputs(sources(false));
+  assert.equal(told().length, count);
+});
+
 test("an old home recovery cannot rearm the watcher after a newer leave request", async () => {
   const h = harness({ version: "10.0" });
   h.A.homewatch.request("/home");
@@ -474,7 +553,7 @@ for (const { name, open } of [
     test("superseded " + name + " at " + stage + " leaves the newer app launch intact", () => {
       const h = harness({ version: "9.0", native: true, apps: true });
       open(h);
-      assert.match(h.requests[0].url, /\/leave$/);
+      assert.match(h.requests[0].url, /\/leave(\?input=TV)?$/);
       const recovering = stage.startsWith("recovery");
       if (recovering) h.requests[0].fail();
       h.A.apps.launch({ id: "regular.app", name: "Regular" });

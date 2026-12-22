@@ -60,6 +60,7 @@ export const createHomeWatcherService = ({
   let leaving = false;
   let starting: StartupAttempt | undefined;
   let inventory: string | null = null;
+  let inputs: string | null = null;
   let transition = 0;
   let homeRequest = 0;
   const requests = new Set<() => void>();
@@ -95,6 +96,17 @@ export const createHomeWatcherService = ({
       release();
     }
     return cancel;
+  };
+
+  // For a helper that the TV does not tell what is on screen or which devices are on.
+  const inform = (path: string | null) => {
+    if (path !== null && platform.available) {
+      request(
+        path,
+        () => {},
+        () => {},
+      );
+    }
   };
 
   const start = (done?: () => void, failed?: AppFailure) => {
@@ -140,6 +152,10 @@ export const createHomeWatcherService = ({
         duration_ms: now() - since,
         reason: failure,
       });
+      if (ready) {
+        inform(platform.isHidden() ? PATHS.hidden : PATHS.shown);
+        inform(inputs);
+      }
       for (const waiter of attempt.waiters) {
         if (disposed) {
           break;
@@ -331,10 +347,22 @@ export const createHomeWatcherService = ({
     );
   };
   const unwatch = platform.subscribeVisibility(() => {
-    if (!disposed && !platform.isHidden()) {
-      leaving = false;
-      tell(PATHS.home);
+    if (disposed) {
+      return;
     }
+    if (platform.isHidden()) {
+      // The TV stops this page soon, so this is the last chance to say so.
+      inform(PATHS.hidden);
+      return;
+    }
+    leaving = false;
+    tell(PATHS.home, ({ apps }) => {
+      // The TV restarted the service, and it could not read back which apps are installed.
+      if (inventory !== null && Array.isArray(apps) && !apps.length) {
+        tell(inventory);
+      }
+      inform(inputs);
+    });
   });
   return {
     start,
@@ -359,6 +387,19 @@ export const createHomeWatcherService = ({
       if (!disposed) {
         inventory = INVENTORY_QUERY + ids.map(encodeURIComponent).join(",");
         tell(inventory);
+      }
+    },
+    reportInputs(sources) {
+      if (disposed) {
+        return;
+      }
+      const list = sources
+        .filter(({ type }) => type === "HDMI")
+        .map(({ connected, editName, number, type }) => ({ type, number, editName, on: connected === true }));
+      const path = PATHS.inputs + "?list=" + encodeURIComponent(JSON.stringify(list));
+      if (path !== inputs) {
+        inputs = path;
+        inform(path);
       }
     },
     reportStartup(trace) {

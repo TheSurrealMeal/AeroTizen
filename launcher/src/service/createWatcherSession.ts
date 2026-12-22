@@ -1,0 +1,207 @@
+import type { TvCheckEntry } from "../contracts/tvCheck";
+
+import type { HomePreference } from "./createHomeMode";
+import type { HomeSignalMemory } from "./createHomeSignal";
+import type { InputMemory } from "./createInputMonitor";
+import type { LauncherMemory } from "./createLauncherView";
+
+const SESSION_KEY = "aerotizen.watcher-session.v1";
+const SESSION_VERSION = 2;
+// Used when the TV hides its boot ID. The clock is corrected from the network after power-on.
+const BOOT_TIME_TOLERANCE_MS = 120_000;
+const MILLISECONDS_PER_SECOND = 1_000;
+const MAX_CLOCK_DRIFT_SECONDS = 5;
+
+export const WATCHER_SESSION_FILENAME = "aerotizen-watcher-session-v1.json";
+export const MAX_WATCHER_SESSION_CHARACTERS = 65_536;
+
+export interface WatchedInput {
+  /** For example "HDMI:1", or null when the TV did not say which input took over. */
+  readonly key: string | null;
+  /** The device has been on since the input was opened. */
+  readonly seenOn: boolean;
+}
+
+export interface WatcherSession {
+  readonly apps: readonly string[];
+  readonly history: readonly TvCheckEntry[];
+  readonly homeSignal: HomeSignalMemory;
+  readonly input: WatchedInput | null;
+  readonly inputsOn: InputMemory;
+  readonly launcher: LauncherMemory;
+  readonly leaving: boolean;
+  readonly seen: boolean;
+  /** The TV was found in standby, so the screen will have changed. */
+  readonly standby: boolean;
+  readonly watched: string | null;
+}
+
+export interface BootClock {
+  /** The kernel's ID for this power-on, or null when it is not readable. */
+  bootId(): string | null;
+  now(): number;
+  /** Seconds the TV has spent suspended since it was powered on, or null when unknown. */
+  suspended(): number | null;
+  /** Seconds since the TV powered on, or null when the TV does not say. */
+  uptime(): number | null;
+}
+
+interface RestoredSession extends WatcherSession {
+  /** Saved since the TV was last powered on. */
+  readonly current: boolean;
+  /** The TV has been in standby since. */
+  readonly slept: boolean;
+}
+
+const fields = (value: unknown): Readonly<Record<string, unknown>> | null =>
+  value !== null && typeof value === "object" ? (value as Readonly<Record<string, unknown>>) : null;
+
+const isIdList = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((id: unknown) => typeof id === "string");
+
+const readHistory = (input: unknown): TvCheckEntry[] => {
+  const history: TvCheckEntry[] = [];
+  (Array.isArray(input) ? (input as unknown[]) : []).forEach((item) => {
+    const entry = fields(item);
+    if (entry && typeof entry.at === "number" && typeof entry.kind === "string" && typeof entry.detail === "string") {
+      history.push({ at: entry.at, kind: entry.kind, detail: entry.detail });
+    }
+  });
+  return history;
+};
+
+const readHomeSignal = (input: unknown): HomeSignalMemory => {
+  const value = fields(input);
+  return {
+    hidden: isIdList(value?.hidden) ? value.hidden : [],
+    rejected: isIdList(value?.rejected) ? value.rejected : [],
+    trusted: isIdList(value?.trusted) ? value.trusted : [],
+  };
+};
+
+const readInputsOn = (input: unknown): InputMemory => {
+  const value = fields(input) || {};
+  const memory: Record<string, number | null> = {};
+  Object.keys(value).forEach((key) => {
+    const since = value[key];
+    memory[key] = typeof since === "number" ? since : null;
+  });
+  return memory;
+};
+
+const readLauncher = (input: unknown): LauncherMemory => {
+  const value = fields(input);
+  return {
+    pageShown: typeof value?.pageShown === "boolean" ? value.pageShown : null,
+    saidHidden: value?.saidHidden === true,
+    saidVisible: value?.saidVisible === true,
+  };
+};
+
+const readInput = (input: unknown): WatchedInput | null => {
+  const value = fields(input);
+  return value && (value.key === null || typeof value.key === "string") && typeof value.seenOn === "boolean"
+    ? { key: value.key, seenOn: value.seenOn }
+    : null;
+};
+
+const readSession = (input: unknown): WatcherSession | null => {
+  const value = fields(input);
+  if (
+    !value ||
+    value.version !== SESSION_VERSION ||
+    !isIdList(value.apps) ||
+    typeof value.leaving !== "boolean" ||
+    typeof value.seen !== "boolean" ||
+    !(value.watched === null || typeof value.watched === "string")
+  ) {
+    return null;
+  }
+  return {
+    apps: value.apps,
+    history: readHistory(value.history),
+    homeSignal: readHomeSignal(value.homeSignal),
+    input: readInput(value.input),
+    inputsOn: readInputsOn(value.inputsOn),
+    launcher: readLauncher(value.launcher),
+    leaving: value.leaving,
+    seen: value.seen,
+    standby: value.standby === true,
+    watched: value.watched,
+  };
+};
+
+// Tizen 10 ends the background service while an app or HDMI input is on screen, then starts it
+// again. The new process reads back what was open, so a restart is not mistaken for a power-on.
+export const createWatcherSession = (storage: HomePreference | null, clock: BootClock) => {
+  let saved = "";
+  const bootedAt = () => {
+    const uptime = clock.uptime();
+    return uptime === null ? null : Math.round(clock.now() - uptime * MILLISECONDS_PER_SECOND);
+  };
+  const sameBoot = (value: Readonly<Record<string, unknown>>) => {
+    const id = clock.bootId();
+    if (id && typeof value.boot_id === "string") {
+      return id === value.boot_id;
+    }
+    const at = bootedAt();
+    return (
+      at !== null && typeof value.booted_at === "number" && Math.abs(at - value.booted_at) <= BOOT_TIME_TOLERANCE_MS
+    );
+  };
+  const slept = (value: Readonly<Record<string, unknown>>) => {
+    const seconds = clock.suspended();
+    return (
+      value.standby === true ||
+      (seconds !== null &&
+        typeof value.suspended_s === "number" &&
+        Math.abs(seconds - value.suspended_s) > MAX_CLOCK_DRIFT_SECONDS)
+    );
+  };
+  return {
+    restore(): RestoredSession | null {
+      try {
+        if (!storage?.exists(SESSION_KEY)) {
+          return null;
+        }
+        const value = fields(JSON.parse(storage.getValue(SESSION_KEY)));
+        const session = readSession(value);
+        return value && session ? { ...session, current: sameBoot(value), slept: slept(value) } : null;
+      } catch {
+        return null;
+      }
+    },
+    save(session: WatcherSession) {
+      const next = JSON.stringify({
+        apps: session.apps,
+        history: session.history,
+        homeSignal: session.homeSignal,
+        input: session.input && { key: session.input.key, seenOn: session.input.seenOn },
+        inputsOn: session.inputsOn,
+        launcher: session.launcher,
+        leaving: session.leaving,
+        seen: session.seen,
+        standby: session.standby,
+        watched: session.watched,
+      });
+      if (!storage || next === saved) {
+        return;
+      }
+      try {
+        storage.setValue(
+          SESSION_KEY,
+          JSON.stringify({
+            ...(JSON.parse(next) as WatcherSession),
+            version: SESSION_VERSION,
+            boot_id: clock.bootId(),
+            booted_at: bootedAt(),
+            suspended_s: clock.suspended(),
+          }),
+        );
+        saved = next;
+      } catch {
+        // The watcher still works without a saved session. The next change tries again.
+      }
+    },
+  };
+};

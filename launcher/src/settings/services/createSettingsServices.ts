@@ -3,6 +3,14 @@ import type { LauncherPlatform, LauncherRuntime } from "../../platform/tizen/lau
 import { describeApp } from "../../shared/apps/appPresentation";
 import type { SettingsServices } from "../types";
 
+import { createTvCheck } from "./createTvCheck";
+
+const SERVICE_START_FAILED = "service.start_failed";
+const lastStartFailure = () => {
+  const failures = window.AeroDiagnostics.snapshot().records.filter(({ event }) => event === SERVICE_START_FAILED);
+  return String(failures.pop()?.data.reason ?? "");
+};
+
 // All dependencies on unmigrated modules are kept at this boundary. Components
 // receive data/commands; none can call the legacy tile DOM constructors.
 export const createSettingsServices = (runtime: LauncherRuntime, platform: LauncherPlatform): SettingsServices => {
@@ -18,6 +26,7 @@ export const createSettingsServices = (runtime: LauncherRuntime, platform: Launc
     })),
     backgroundWebGL: platform.backgrounds.webGL,
     describeApp: (app) => describeApp(app, artworkEnvironment),
+    tvCheck: createTvCheck(runtime, lastStartFailure),
     searchLocations: (query, done) => runtime.weather.searchLocations(query, done),
     applyBackground: () => runtime.applyBackground(),
     previewBackground: (preview) => platform.previewBackground(preview),

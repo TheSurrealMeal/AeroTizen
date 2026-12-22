@@ -71,6 +71,25 @@ up to eight known stack locations. Error formatting runs in a later task. Raw me
 function names, private filenames and full paths are omitted. Unknown fields and nested
 payloads are dropped rather than copied with pattern filtering.
 
+The service also records what the TV itself answers, only when an answer changes. **Settings →
+TV check** shows the same facts in plain words, with app and input names, and keeps them across
+restarts of the service. In an export they use these fields:
+
+| Fact | Event | Fields |
+| --- | --- | --- |
+| Answer about an app | `app.visibility` | `status`: `confirmed` on screen, `unconfirmed` not on screen, `unavailable` unknown to the TV, `failed` no answer. `reason`: running `on` or `off`. `code`: milliseconds |
+| Answer about Samsung Home | `app.visibility` | As above, with `action: samsung_home`. `line`: 1 for `csfs`, 2 for `mainhub` |
+| HDMI device | `watcher.capability` | `action: hdmi`, `line`: port, `reason`: `on` or `off`, `status: confirmed` for a console. `status: unavailable` alone: the service cannot read inputs |
+| TV power | `watcher.capability` | `action: status`, `reason`. With `code`: woke after that many seconds in standby |
+| Launcher misreported | `watcher.capability` | The launcher's `app_id`, `status: unconfirmed` |
+| Service started | `service.start` | `code`: seconds since the TV was switched on |
+| Carried on after a restart | `service.ready` | `action` with `app_id` or `line` |
+| Input on screen, input left | `handoff.accepted`, `watcher.unwatched` | `action: hdmi`, `line`: port, `reason` |
+| App opened elsewhere | `watcher.blocked` | `reason: another app is active`, `app_id` |
+| App still starting | `watcher.checking` | `action: watch`, `app_id` |
+| Slow list of apps | `watcher.checking` | `action: list`, `status`, `code`: milliseconds, `line`: answered, `column`: asked |
+| Launcher opened, or refused | `app.launch_accepted`, `app.launch_failed` | The launcher's `app_id` |
+
 Names, email addresses, TV friendly names, account data, credentials, network addresses,
 content titles and persistent TV/backup identifiers are outside the logging schema.
 Third-party app IDs become temporary aliases such as `app-1`; matching aliases within

@@ -101,6 +101,7 @@ test("opt-in discovery, selection, merged row, remote navigation, launch and res
           "aerotizen.settings.v1",
           JSON.stringify({
             home: [prime],
+            homeCardColumns: 3,
             tempUnit: "C",
             timeFormat: "24",
             background: "black",

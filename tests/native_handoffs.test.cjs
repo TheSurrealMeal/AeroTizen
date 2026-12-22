@@ -387,10 +387,15 @@ function routingStorage() {
 const handoffs = [
   { name: "YouTube", id: "youtube.app", open: (A) => A.apps.launch({ id: "youtube.app", name: "YouTube" }) },
   { name: "Samsung Home", id: "com.samsung.tv.csfs", open: (A) => A.homewatch.openSamsungHome() },
-  { name: "Live TV", id: "org.tizen.tv-viewer", open: (A) => A.inputs.show({ type: "TV", number: 1 }) },
+  {
+    name: "Live TV",
+    id: "org.tizen.tv-viewer",
+    query: "?input=TV",
+    open: (A) => A.inputs.show({ type: "TV", number: 1 }),
+  },
 ];
 
-for (const { name, id, open } of handoffs) {
+for (const { name, id, query = "", open } of handoffs) {
   for (const { mode, routing } of [
     { mode: "Native Home", routing: nativeRouting },
     { mode: "Watcher mode", routing: watcherRouting },
@@ -411,7 +416,7 @@ for (const { name, id, open } of handoffs) {
         assert.deepEqual(h.launches, []);
         assert.deepEqual(
           h.requests.map((request) => request.url),
-          [leaveUrl],
+          [leaveUrl + query],
         );
         h.requests[0].resolve(200);
       }
@@ -582,7 +587,7 @@ test("native Live TV uses the tested /leave before tuning and launching viewer",
   h.A.inputs.show({ type: "TV", number: 1, raw });
   assert.equal(h.launches.length, 0);
   assert.equal(h.inputs.length, 0);
-  assert.equal(h.requests[0].url, "http://127.0.0.1:47790/leave");
+  assert.equal(h.requests[0].url, leaveUrl + "?input=TV");
   h.requests[0].resolve(200);
   assert.equal(h.inputs.length, 1);
   assert.equal(h.inputs[0].source, raw);
@@ -640,7 +645,7 @@ test("HDMI handoff waits for /leave and selects the raw source before opening Sa
   assert.equal(h.launches.length, 0);
   assert.equal(h.inputs.length, 0);
   assert.equal(h.requests.length, 1);
-  assert.equal(h.requests[0].url, "http://127.0.0.1:47790/leave");
+  assert.equal(h.requests[0].url, leaveUrl + "?input=HDMI%3A2", "the watcher learns which input is open");
   h.requests[0].resolve(200);
   assert.deepEqual(h.inputs, [{ source: raw, target: "MAIN" }]);
   assert.equal(h.inputs[0].source, raw);
@@ -694,13 +699,35 @@ test("HDMI handoff without watcher acknowledgement reports failure without openi
   assert.deepEqual(h.toasts, ["Could not show HDMI 2"]);
 });
 
+test("Tizen 10 opens HDMI even when the stopped watcher never answers, and older TVs do not", () => {
+  for (const [platform, launches] of [
+    ["10.0", [{ id: "org.tizen.tv-viewer", method: "launch" }]],
+    ["9.0", []],
+  ]) {
+    const h = harness({ platform });
+    h.A.inputs.show({ type: "HDMI", number: 2 });
+    assert.deepEqual(h.launches, [], "a working watcher gets time to answer");
+    h.timers.find((timer) => timer.ms === 4000)?.fn();
+    assert.deepEqual(h.launches, launches);
+  }
+});
+
+test("Tizen 10 gets longer to bring the HDMI viewer to the front before the watcher is rearmed", () => {
+  const h = harness({ platform: "10.0", visible: true });
+  h.A.inputs.show({ type: "HDMI", number: 2 });
+  h.requests[0].resolve(200);
+  assert.ok(!h.timers.some((timer) => timer.ms === 2100));
+  h.timers.find((timer) => timer.ms === 5000).fn();
+  assert.equal(h.requests[1].url, "http://127.0.0.1:47790/home");
+});
+
 test("an old viewer focus timer cannot rearm the watcher during a newer handoff", () => {
   const h = harness({ visible: true });
   h.A.inputs.show({ type: "HDMI", number: 2 });
   h.requests[0].resolve(200);
   h.A.inputs.show({ type: "HDMI", number: 3 });
   h.timers.find((timer) => timer.ms === 2100).fn();
-  assert.equal(h.requests[1].url, "http://127.0.0.1:47790/leave");
+  assert.equal(h.requests[1].url, leaveUrl + "?input=HDMI%3A3");
   assert.equal(h.requests.length, 2);
   assert.deepEqual(h.toasts, []);
 });

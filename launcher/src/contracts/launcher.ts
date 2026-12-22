@@ -71,6 +71,8 @@ export interface ClockService extends Store<number> {
 export type ClockFormatter = Pick<ClockService, "formatDate" | "formatTime" | "subscribe" | "DATE_FORMATS">;
 export interface LauncherConfig extends AppsConfig {
   readonly APP_ID: string;
+  /** Looks for a newer release by itself. On unless false. */
+  readonly AUTOMATIC_UPDATE_CHECK?: boolean;
   readonly DEFAULTS?: Partial<SettingsDefaults>;
   readonly KEY: Readonly<
     Record<"LEFT" | "RIGHT" | "UP" | "DOWN" | "ENTER" | "BACK" | "ESC" | "IME_DONE" | "IME_CANCEL", number>

@@ -39,6 +39,7 @@ export const startLauncherBoot = (host: BootHost, runtime: BootRuntime, startup:
   let startupReportTimer: number | undefined;
   let frame: number | undefined;
   let unsubscribeApps: (() => void) | undefined;
+  let unsubscribeInputs: (() => void) | undefined;
   let reportedAppIds: string | undefined;
 
   const refreshAppsOnReturn = () => {
@@ -80,6 +81,7 @@ export const startLauncherBoot = (host: BootHost, runtime: BootRuntime, startup:
     continueWatching.start();
     network.start();
     weather.start();
+    unsubscribeInputs = inputs.subscribe(() => homewatch.reportInputs(inputs.getSnapshot().sources));
     inputs.start();
     homewatch.start();
     startupReportTimer = host.setTimeout(() => {
@@ -112,6 +114,7 @@ export const startLauncherBoot = (host: BootHost, runtime: BootRuntime, startup:
     host.clearTimeout(appReportTimer);
     host.clearTimeout(startupReportTimer);
     unsubscribeApps?.();
+    unsubscribeInputs?.();
   };
 
   host.addEventListener("appcontrol", refreshAppsOnReturn);

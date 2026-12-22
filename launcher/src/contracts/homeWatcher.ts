@@ -1,9 +1,14 @@
 import type { AppFailure } from "./apps";
+import type { InputSource } from "./launcher";
 
 export const HOME_WATCHER_PATHS = {
   apps: "/apps",
+  check: "/check",
+  hidden: "/hidden",
   home: "/home",
+  inputs: "/inputs",
   leave: "/leave",
+  shown: "/shown",
   startup: "/startup",
   status: "/",
   watch: "/watch",
@@ -31,6 +36,7 @@ export interface HomeWatcherService {
   dispose(): void;
   isLeaving(): boolean;
   reportApps(ids: readonly string[]): void;
+  reportInputs(sources: readonly InputSource[]): void;
   reportStartup(trace: unknown): void;
   request(path: string, done?: (status: HomeWatcherReply) => void, failed?: AppFailure): void;
   start(done?: () => void, failed?: AppFailure): void;
