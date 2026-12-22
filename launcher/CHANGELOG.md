@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.7.105 (2026-12-22)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first evening with 3.7.104, on which a PlayStation 5 that switched the TV on got the screen each time.
+
+
+### Bug Fixes
+
+* **launcher:** put a console that switched the TV on on screen about a second after the TV lists it, instead of two to five. The launcher no longer waits for the service, which can answer nobody for seconds after standby, and looks at the inputs every second or so
+* **service:** open the launcher about 4 seconds after a console is switched off instead of 10. A U8000H shows its empty antenna input until then. A console that was only off for a moment gets the screen back and more time from then on
+* **service:** always open the launcher when a console switches the TV on. The TV leaves the console's input as soon as the console is switched off, so it cannot be trusted to come back on it
+* **service:** leave a console alone that takes the screen by itself once the TV has settled
+* **service:** do not read the inputs while the TV wakes up, which holds up the service and the TV, and save its state in the background
+* **service:** a service that the TV restarts right after switch-on does not take a device that was on all along for one that has just come on
+* **service:** log when something held up the service while the TV woke up, and when a console had only dropped its signal
+
 ## 3.7.104 (2026-12-22)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. A PlayStation 5 that switches a U8000H on leaves it on the input that it had before.

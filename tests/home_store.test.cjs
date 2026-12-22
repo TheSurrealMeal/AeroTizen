@@ -201,3 +201,35 @@ test("private storage directory-sync failure blocks handoff on any host", () => 
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a value in the background waits for nothing, the last one counts, and an ending process writes it at once", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aerotizen-background-"));
+  try {
+    const open = () => {
+      let store;
+      const host = { filesystem: { resolve: (name, done) => done({ toURI: () => pathToFileURL(directory).href }) } };
+      createStore(host, (value) => (store = value), "session.json", 100, true);
+      return store;
+    };
+    const file = path.join(directory, "session.json");
+    const store = open();
+    assert.equal(store.exists("any"), false);
+    for (let value = 1; value <= 50; value += 1) store.setValue("any", "value " + value);
+    assert.equal(fs.existsSync(file), false, "nothing was written during the call");
+    for (let wait = 0; wait < 100 && !(fs.existsSync(file) && store.getValue("any") === "value 50"); wait += 1)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(store.getValue("any"), "value 50");
+    assert.throws(() => store.setValue("any", "x".repeat(101)));
+
+    const ending = open();
+    ending.setValue("any", "half way");
+    ending.setValue("any", "the last word");
+    ending.settle();
+    assert.equal(ending.getValue("any"), "the last word");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    ending.settle();
+    assert.deepEqual(fs.readdirSync(directory), ["session.json"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

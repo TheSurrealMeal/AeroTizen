@@ -88,8 +88,9 @@ const homewatch =
   createHomeWatcherService({
     appId: runtime.config.APP_ID,
     catalog: appCatalog,
+    elapsed: () => performance.now(),
     now: () => Date.now(),
-    onSwitchedOn: (ms, consoleOn) => runtime.inputs?.awaitConsole(ms, consoleOn),
+    onSwitchedOn: (ms, consoleOn, delayMs) => runtime.inputs?.awaitConsole(ms, consoleOn, delayMs),
     platform: createHomeWatcherPlatform(window),
     timers: window,
     version: typeof window.AeroBuildInfo?.version === "string" ? window.AeroBuildInfo.version : null,

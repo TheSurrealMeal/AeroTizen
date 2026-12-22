@@ -93,14 +93,12 @@ interface WatcherState {
   running: Record<string, boolean>;
   seen: boolean;
   selfVisible: boolean | null;
+  /** A device was taken for switched off while it only dropped its signal for a moment. */
+  signalDrops: boolean;
   snapAt?: number;
   /** The TV was last found in standby. */
   standby: boolean;
   startup?: ApiReply;
-  /** After standby, this TV was not on the input that the launcher had set it to. */
-  tvForgets: boolean;
-  /** What the launcher last set the TV to, for example "HDMI:1". Null when that is out of date. */
-  tvInput: string | null;
   unseenScanAt?: number;
   watchAt: number;
   watched: string | null;
@@ -261,19 +259,20 @@ const LATE_BOOT_FALLBACK_MS = 45000; // the same where a late answer can still s
 const BOOT_SESSION_RETRY_MS = 250;
 const RECENT_BOOT_SECONDS = 180; // a service started later than this after power-on was restarted by the TV
 const WAKE_GAP_MS = 10000; // the TV suspends the service in standby, so its timers stop
+const HELD_UP_MS = 1500; // shorter than that, but too long for a check that runs every WATCHER_POLL_INTERVAL_MS
 const WAKE_LOOK_DELAY_MS = 800;
 const WAKE_PATIENCE_MS = 10000; // how long missing answers count as "wait a moment" just after standby
 const COLD_PATIENCE_MS = 15000; // and after a power-on, when every app is asked about
 const WAKE_RETRY_MS = 300;
-const WAKE_INPUTS_AGE_MS = 5000;
-const WAKE_INPUTS_DELAY_MS = 60;
 const WAKE_APPS_MS = 200; // the answers about apps, asked for at the same moment, can come in right behind
 const WAKE_POWER_POLL_MS = 1000; // a question from the first second can stay unanswered, so another one follows
 const WAKE_POWER_OFF_POLL_MS = 400;
 const WAKE_SETTLE_MS = 8000; // the TV's own start screen can come up over the launcher for about this long
 const WAKING_BASELINE_MS = 15000; // reading the inputs holds up a TV that is still waking up
 const HANDOVER_MS = 30000; // the TV can take this long to notice the console that switched it on
-const HANDOVER_CHECK_MS = 120000; // somebody who opens it with its tile by then did not get to see it
+const HANDOVER_AGAIN_MS = 15000;
+const COLD_SETTLE_MS = 15000; // like WAKE_SETTLE_MS after a power-on, when the launcher has to start first
+const BACK_DELAY_MS = 3000; // a console that goes off can come on for a moment
 const WAKING_MS = 20000; // the TV answers slowly for about this long after standby
 const WAKING_REPLY_MS = 3000;
 const GIVE_BACK_MS = 5000; // an app opened while the launcher was on its way gets the screen back within this
@@ -283,13 +282,15 @@ const INPUT_TAKEOVER_MS = 45000; // a console can take this long from waking up 
 const FRESH_SCREEN_MS = INPUT_TAKEOVER_MS; // after a power-on, standby or restart, nobody says what is on screen
 const INPUT_BASELINE_MS = 5000;
 const INPUT_POLL_MS = 1500; // kept slow: a game may be running
-const INPUT_READ_MS = 3000;
-const INPUT_OFF_READ_MS = 1000;
+const INPUT_READ_MS = 1000;
 const STANDBY_POLL_MS = 5000;
 const STANDBY_SOON_POLL_MS = 500; // for the first minutes, before the TV suspends the service
 const STANDBY_SOON_MS = 300000;
-const INPUT_OFF_MS = 8000; // a console can drop its signal for a moment when a game starts
-const INPUT_OFF_FRESH_MS = 5000;
+// A console can drop its signal for a moment when a game starts. A PlayStation 5 on a U8000H from 2026 was listed as
+// on all along in two hours of play, and that TV shows its empty antenna input right after it is switched off.
+const INPUT_OFF_MS = 3000;
+const INPUT_OFF_LONG_MS = 8000; // where it has taken longer than that before
+const INPUT_BACK_MS = 15000; // switching a console off and on again takes longer than this
 const REPEATED_COVER_MS = 30000;
 const REPEATED_COVERS = 2;
 const REPEATED_COVERS_CONSOLE = 1;
@@ -388,6 +389,7 @@ let bootTimer: ServiceTimer | undefined;
 let listenRetry: ServiceTimer | undefined;
 let duplicate = false;
 let session: ReturnType<typeof createWatcherSession> | null = null;
+let settleSession: (() => void) | undefined;
 let sessionReady = false;
 // Looking at the screen after a restart. Nothing is decided until that scan ends.
 let restoring = false;
@@ -406,9 +408,12 @@ let wakingUntil = 0;
 let switchedOnAt = 0;
 // Until then, the launcher page puts a console that is on on screen, because that is what switched the TV on.
 let consoleUntil = 0;
-// The launcher left the screen to a console that had just switched the TV on.
-let trustedTv: { readonly key: string; readonly at: number } | null = null;
-// What the TV itself says it is set to, as far as the launcher page can ask it.
+let consoleDelayMs = 0;
+// Until then, it is the TV's own start screen that covers the launcher, and not a console that took the screen.
+let startScreenUntil = 0;
+// The device that was last taken for switched off.
+let lastOff: { readonly key: string; readonly at: number } | null = null;
+// What the TV itself says it is set to, as far as the launcher page can ask it. Only for the log.
 let reportedInput: string | null = null;
 // The TV's own start screen comes up over the launcher once at most. After that, it is something else.
 let ownScreenSeen = false;
@@ -455,9 +460,8 @@ const state: WatcherState = {
   watchAt: 0,
   lastLaunch: 0,
   last: null,
+  signalDrops: false,
   standby: false,
-  tvForgets: false,
-  tvInput: null,
   epoch: 0,
   heartbeats: 0,
   guard: {
@@ -654,8 +658,7 @@ function restoreSession() {
   homeSignal.resume(saved.current ? saved.homeSignal : { ...saved.homeSignal, hidden: [] }, name);
   // Standby or a power cut changes what is on screen, not what this TV can tell.
   launcherView.resume(saved.current && !saved.slept ? saved.launcher : { ...saved.launcher, pageShown: null });
-  state.tvForgets = state.tvForgets || saved.tvForgets;
-  state.tvInput = state.tvInput || (saved.current && !state.leaving ? saved.tvInput : null);
+  state.signalDrops = state.signalDrops || saved.signalDrops;
   consoleUntil = consoleUntil || (saved.current ? Math.min(saved.consoleUntil, Date.now() + HANDOVER_MS) : 0);
   if (!saved.current || launcherReported) {
     return;
@@ -663,8 +666,11 @@ function restoreSession() {
   skipBootLaunch();
   if (!saved.slept) {
     // Only a device that came on while no service was running can have taken the screen.
-    inputs.resume(saved.inputsOn);
-    freshUntil = 0;
+    if (saved.inputsOn) {
+      inputs.resume(saved.inputsOn);
+      freshUntil = 0;
+    }
+    startScreenUntil = awaitConsoleMs() === null ? 0 : Date.now() + COLD_SETTLE_MS;
   }
   // Otherwise an app that never stopped looks as if it was only just started.
   saved.inMemory.forEach(function (id) {
@@ -1130,13 +1136,15 @@ function inputOnScreen(launcherCovered: boolean, homeOpen: boolean | null): { re
   const wanted = launcherCovered && returns.length >= limit;
   return homeOpen === false || wanted ? { key: inputs.likelyOn() } : null;
 }
-function openInput(key: string | null, reason: string, live = false) {
+function openInput(key: string | null, reason: string, live = false, isOn = false) {
+  const seenOn = !!key && (isOn || inputs.isOn(key) === true);
+  noteBack(key, seenOn);
   invalidate(reason);
   resetTracking();
   stopWaking();
   state.standby = false;
   state.leaving = true;
-  state.input = { key, seenOn: !!key && inputs.isOn(key) === true, offSince: 0, openedAt: Date.now() };
+  state.input = { key, seenOn, offSince: 0, openedAt: Date.now() };
   inputAppSeen = null;
   homeSignal.begin(key || "");
   const name = live ? "Live TV" : key || "an input";
@@ -1148,15 +1156,6 @@ function openInput(key: string | null, reason: string, live = false) {
   } else {
     record("input", "left alone: " + name + " took the screen", inputEvent("handoff.accepted", key, reason));
   }
-}
-// The launcher sets the TV to this input. Within minutes of leaving the screen to the same console, that means that
-// the console was not on it. From then on, only what the launcher does itself counts.
-function setTvInput(input: string) {
-  const missed = trustedTv?.key === input && Date.now() - trustedTv.at < HANDOVER_CHECK_MS;
-  trustedTv = null;
-  state.tvForgets = state.tvForgets || missed;
-  state.tvInput = input;
-  reportedInput = null;
 }
 // The launcher page asked the TV what it is set to.
 function hearInput(input: unknown) {
@@ -1171,7 +1170,7 @@ function hearInput(input: unknown) {
 }
 function closeInput(reason: string) {
   const key = state.input?.key || null;
-  trustedTv = null;
+  lastOff = key && reason === DEVICE_OFF ? { key: key, at: Date.now() } : null;
   invalidate(reason);
   state.leaving = false;
   resetTracking();
@@ -1338,11 +1337,8 @@ function wake(everyApp: readonly string[] = []) {
   unasked = everyApp;
   wokeAt = Date.now();
   wakingUntil = wokeAt + WAKING_MS;
-  bootUntil = 0;
-  if (coldStart) {
-    bootUntil = wokeAt + WAKE_LOOK_DELAY_MS;
-    inputs.refresh(function () {}, WAKING_REPLY_MS);
-  }
+  bootUntil = coldStart ? wokeAt + WAKE_LOOK_DELAY_MS : 0;
+  inputs.postpone(); // a reading can hold up this process for seconds now, and the launcher opens either way
 }
 // The TV starts this service up to a minute after a power-on. People do not wait for that.
 function wakeAfterPowerOn() {
@@ -1372,15 +1368,15 @@ function awaitConsoleMs() {
   const left = consoleUntil - Date.now();
   return left > 0 ? left : null;
 }
-// A console switches the TV on, but not always to its own input. A U8000H from 2026 comes back on the input that it
-// had before, for example its empty antenna input. Only the launcher page can change that, so it opens first,
-// unless it had last put this same console on screen.
+// A console switches the TV on, but not always to its own input. A U8000H from 2026 can stay on its empty antenna
+// input. Nothing says which one is on screen, and only the launcher page can change it. So the launcher opens first.
 function needsLauncher(key: string | null) {
-  return !!key && awaitConsoleMs() !== null && inputs.isConsole(key) && !showsAgain(key);
+  return !!key && Date.now() < startScreenUntil && inputs.isConsole(key);
 }
-// Whether the TV comes back from standby on this input.
-function showsAgain(key: string | null) {
-  return state.tvInput === key && !state.tvForgets && (reportedInput === null || reportedInput === key);
+// For this long, the launcher page gives the screen to a console that is on, or that comes on.
+function expectConsole(ms: number, delayMs = 0) {
+  consoleUntil = Date.now() + ms;
+  consoleDelayMs = delayMs;
 }
 // Nothing may open while the TV is off, so only its power counts until it is on.
 function waitForPower() {
@@ -1429,9 +1425,8 @@ function noteBackgroundApps(apps: AppSnapshot) {
   });
 }
 // After standby the TV shows its own screen, adverts included, until the launcher is back, and it answers slowly.
-// Only one answer is always worth waiting for: that somebody switched it on. Where the TV can come back on a
-// console, that this console is off is another. What is on screen counts if the TV says so by then. An app that is
-// opened later comes up over the launcher anyway.
+// Only one answer is worth waiting for: that somebody switched it on. What is on screen counts if the TV says so by
+// then. An app that is opened later comes up over the launcher anyway, and the launcher page looks after a console.
 function openAfterStandby(known?: "on") {
   const epoch = state.epoch;
   const number = ++scanNumber;
@@ -1442,14 +1437,9 @@ function openAfterStandby(known?: "on") {
   let launcher: AppStatus | null = null;
   let power: unknown = known;
   let questions = 0;
-  let inputsRead = false;
   let appsRead = false;
   let appsTimer: ServiceTimer | undefined;
-  const inputsMatter = state.tvInput !== null && HDMI_INPUT.test(state.tvInput) && showsAgain(state.tvInput);
   let nextQuestion: ServiceTimer | undefined;
-  // A moment later, because this call can hold up the process for seconds just after standby. By then the
-  // questions below are on their way.
-  const inputsTimer = setTimeout(readInputs, WAKE_INPUTS_DELAY_MS);
   function finish() {
     if (finished) {
       return;
@@ -1457,7 +1447,6 @@ function openAfterStandby(known?: "on") {
     finished = true;
     clearTimeout(nextQuestion);
     clearTimeout(appsTimer);
-    clearTimeout(inputsTimer);
     aborts.forEach(function (abort) {
       abort();
     });
@@ -1495,9 +1484,6 @@ function openAfterStandby(known?: "on") {
             name: "watcher.checking",
             data: { action: "status", status: "ok", line: question, code: tookMs },
           });
-          if (inputs.age() >= WAKE_INPUTS_AGE_MS && inputsRead) {
-            readInputs(); // the TV was awake for a while before somebody switched it on
-          }
           awaitApps();
         } else {
           clearTimeout(nextQuestion);
@@ -1514,26 +1500,6 @@ function openAfterStandby(known?: "on") {
       decide();
     }, WAKE_APPS_MS);
   }
-  function readInputs() {
-    inputsRead = inputs.isAnyOn() !== null && inputs.age() < WAKE_INPUTS_AGE_MS;
-    if (inputsRead) {
-      decide();
-      return;
-    }
-    const askedAt = Date.now();
-    inputs.refresh(function () {
-      const tookMs = Date.now() - askedAt;
-      record("wake", "reading the inputs took " + tookMs + " ms", {
-        name: "watcher.checking",
-        data: { action: "hdmi", status: inputs.isAnyOn() === null ? "failed" : "ok", code: tookMs },
-      });
-      if (finished) {
-        return;
-      }
-      inputsRead = true;
-      decide();
-    }, WAKING_REPLY_MS);
-  }
   function decide() {
     if (finished || power === undefined) {
       return;
@@ -1545,7 +1511,7 @@ function openAfterStandby(known?: "on") {
       return;
     }
     state.standby = false;
-    if (!inputsRead && (inputsMatter || !appsRead)) {
+    if (!appsRead) {
       return;
     }
     finish();
@@ -1553,7 +1519,8 @@ function openAfterStandby(known?: "on") {
       return;
     }
     switchedOnAt = Date.now();
-    consoleUntil = switchedOnAt + HANDOVER_MS;
+    startScreenUntil = switchedOnAt + WAKE_SETTLE_MS;
+    expectConsole(HANDOVER_MS);
     ownScreenSeen = false;
     noteBackgroundApps(apps);
     if (launcher?.visible || standAside(apps, null, true)) {
@@ -1600,7 +1567,7 @@ function openAfterPowerOn() {
   let apps: AppSnapshot | null = null;
   let launcher: AppStatus | null = null;
   let power: unknown;
-  let questions = 4;
+  let questions = 3;
   function finish() {
     if (finished) {
       return;
@@ -1653,7 +1620,8 @@ function openAfterPowerOn() {
     }
     state.watchAt = Date.now();
     state.snapAt = Date.now();
-    consoleUntil = Date.now() + HANDOVER_MS;
+    startScreenUntil = Date.now() + COLD_SETTLE_MS;
+    expectConsole(HANDOVER_MS);
     comeBack(TV_ON, launchNow, true, inputOnScreen(true, null));
   }
   busy = true;
@@ -1675,12 +1643,6 @@ function openAfterPowerOn() {
       { ids: ids, limitMs: WAKING_REPLY_MS, parallel: MAX_PARALLEL_AFTER_STANDBY },
     ),
   );
-  if (inputs.isAnyOn() !== null && inputs.age() < WAKE_INPUTS_AGE_MS) {
-    answered();
-  } else {
-    // Last, because this call can hold up the process for seconds.
-    inputs.refresh(answered, WAKING_REPLY_MS);
-  }
 }
 function comeBack(
   why: string,
@@ -1693,9 +1655,8 @@ function comeBack(
       name: "watcher.checking",
       data: { action: "hdmi", line: inputPort(input.key), status: "unconfirmed" },
     });
+    expectConsole(Math.max(consoleUntil - Date.now(), HANDOVER_AGAIN_MS));
   } else if (input) {
-    trustedTv = input.key && awaitConsoleMs() !== null ? { key: input.key, at: Date.now() } : null;
-    state.tvInput = state.tvInput === input.key ? state.tvInput : null;
     openInput(input.key, "another app is active");
     state.last = "stand aside: " + (input.key || "external input");
     saveSession();
@@ -1703,6 +1664,7 @@ function comeBack(
   }
   const again = !shownSinceReturn;
   launch(why);
+  saveSession();
   // Samsung's own start screens can cover the launcher a few times after power-on.
   if (launcherCovered && !again && !shownSinceReturn && Date.now() >= freshUntil) {
     returns.push(Date.now());
@@ -1924,6 +1886,20 @@ function resume(gapMs: number) {
     data: { action: "status", reason: "on", code: seconds },
   });
 }
+// A device that was taken for switched off and is on again too soon for that had only dropped its signal.
+function noteBack(key: string | null, isOn: boolean) {
+  if (state.signalDrops || !isOn || lastOff?.key !== key || Date.now() - lastOff.at >= INPUT_BACK_MS) {
+    return;
+  }
+  state.signalDrops = true;
+  record("input", key + " had only dropped its signal, so it gets more time from now on", {
+    name: "watcher.checking",
+    data: { action: "hdmi", line: inputPort(key), status: "failed" },
+  });
+}
+function inputOffMs() {
+  return state.signalDrops ? INPUT_OFF_LONG_MS : INPUT_OFF_MS;
+}
 // While an external input is on screen, the launcher only comes back when nothing is on any more, or
 // on Home where the TV reports it. Everything else is left alone: no guess may cover a game.
 function watchInput() {
@@ -1953,7 +1929,7 @@ function watchInput() {
     }
     const offAt = Date.now();
     input.offSince = input.offSince || offAt;
-    if (offAt - input.offSince >= (offAt < freshUntil ? INPUT_OFF_FRESH_MS : INPUT_OFF_MS)) {
+    if (offAt - input.offSince >= inputOffMs()) {
       checkPower(otherOn);
     } else {
       checkHome();
@@ -1989,12 +1965,13 @@ function watchInput() {
   function leaveInput() {
     snapshot(function (result) {
       inputBusy = false;
-      if (!valid() || isUndecided(result, input.offSince + INPUT_OFF_MS)) {
+      if (!valid() || isUndecided(result, input.offSince + inputOffMs())) {
         return;
       }
       closeInput(DEVICE_OFF);
       if (!standAside(result)) {
         launchNow(DEVICE_OFF);
+        expectConsole(INPUT_BACK_MS, BACK_DELAY_MS);
       }
       saveSession();
     });
@@ -2041,7 +2018,7 @@ function watchInput() {
       }
     });
   }
-  if (inputs.age() >= (input.offSince ? INPUT_OFF_READ_MS : INPUT_READ_MS)) {
+  if (inputs.age() >= INPUT_READ_MS) {
     inputs.refresh(checkDevice);
   } else {
     checkDevice();
@@ -2068,6 +2045,11 @@ function tick() {
     } else {
       resume(gap);
     }
+  } else if (gap > HELD_UP_MS && isWaking()) {
+    record("wake", "this helper was held up for " + gap + " ms", {
+      name: "watcher.checking",
+      data: { action: "status", status: "failed", code: gap },
+    });
   }
   if (!watcherEnabled()) {
     return;
@@ -2094,7 +2076,11 @@ function tick() {
   }
   if (inputs.age() >= (isWaking() ? WAKING_BASELINE_MS : INPUT_BASELINE_MS)) {
     // A later reading can then tell which device has only just come on.
-    inputs.refresh(function () {});
+    inputs.refresh(function () {
+      if (lastOff) {
+        noteBack(lastOff.key, inputs.isOn(lastOff.key) === true);
+      }
+    });
   }
   busy = true;
   const number = ++scanNumber;
@@ -2623,6 +2609,9 @@ function openSession() {
       if (sessionReady || stopped) {
         return;
       }
+      settleSession = function () {
+        storage?.settle?.();
+      };
       session = createWatcherSession(storage, {
         bootId,
         now: function () {
@@ -2635,6 +2624,7 @@ function openSession() {
     },
     WATCHER_SESSION_FILENAME,
     MAX_WATCHER_SESSION_CHARACTERS,
+    true,
   );
 }
 export const onStart = () => {
@@ -2776,13 +2766,13 @@ export const onStart = () => {
       state.snapAt = 0; // re-read what is running before Home can be pressed
       unknownIds = {};
     } else if (pathname === "/leave" && typeof query.input === "string") {
-      setTvInput(query.input);
-      openInput(HDMI_INPUT.test(query.input) ? query.input : null, OPENED_HERE, query.input === LIVE_TV_INPUT);
+      reportedInput = null;
+      const key = HDMI_INPUT.test(query.input) ? query.input : null;
+      openInput(key, OPENED_HERE, query.input === LIVE_TV_INPUT, query.on === "1");
     } else if (pathname === "/leave") {
       invalidate("Samsung Home escape");
       note("open", "opened Samsung Home");
       state.leaving = true;
-      state.tvInput = null; // anything can be picked there
       resetTracking();
     } else if (pathname === "/home") {
       invalidate("launcher returned");
@@ -2795,6 +2785,7 @@ export const onStart = () => {
       art: art.getState(),
       homeControl: homeMode.read(),
       awaitConsoleMs: awaitConsoleMs(),
+      consoleDelayMs: consoleDelayMs,
       consoleOn: inputs.consoleOn(),
       retiring: retiring,
       version: update.running,
@@ -2861,6 +2852,7 @@ export const onExit = () => {
   diagnostics.flushStorage();
   note("stop", "helper was stopped by the TV");
   flushSession();
+  settleSession?.();
   stopped = true;
   clearTimeout(listenRetry);
   clearTimeout(sessionDeadline);

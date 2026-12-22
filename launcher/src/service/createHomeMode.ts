@@ -8,6 +8,8 @@ const BASELINE_HASH_PATTERN = /^[a-f0-9]{64}$/;
 export interface HomePreference {
   exists(key: string): boolean;
   getValue(key: string): string;
+  /** Writes what is still on its way, because the process is about to end. */
+  settle?(): void;
   setValue(key: string, value: string): void;
 }
 

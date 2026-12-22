@@ -1,6 +1,6 @@
 import type { AppFailure } from "../../contracts/apps";
 import { HOME_WATCHER_PATHS as WATCHER_PATHS } from "../../contracts/homeWatcher";
-import type { NativeNavigation, NativeWatcher } from "../../contracts/nativeNavigation";
+import type { NativeHdmiHandoff, NativeNavigation, NativeWatcher } from "../../contracts/nativeNavigation";
 import type { Translate } from "../../shared/i18n/createTranslations";
 
 import { SAMSUNG_HOME_APP_ID } from "./nativeApplicationIds";
@@ -15,6 +15,7 @@ const ROUTING_READ_TIMEOUT_MS = 500;
 const WATCHER_REQUEST_TIMEOUT_MS = 1_500;
 // Longest a tap waits for HomeWatcher on TVs that end background services.
 const STOPPED_WATCHER_WAIT_MS = 4_000;
+const AUTOMATIC_WATCHER_WAIT_MS = 400;
 const BACKGROUND_STOP_PLATFORM = 10;
 const PLATFORM_VERSION_KEY = "http://tizen.org/feature/platform.version";
 const VIEWER_FOCUS_CHECK_MS = 2_100;
@@ -206,6 +207,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
     ask: (ready: () => void, failed: AppFailure) => void,
     ready: () => void,
     failed: AppFailure,
+    waitMs = STOPPED_WATCHER_WAIT_MS,
   ) => {
     const optional = watcherMayStop();
     let wait: number | undefined;
@@ -215,7 +217,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
       }
     });
     if (optional) {
-      wait = host.setTimeout(() => task.finish(ready), STOPPED_WATCHER_WAIT_MS);
+      wait = host.setTimeout(() => task.finish(ready), waitMs);
     }
     ask(
       () => task.finish(ready),
@@ -327,16 +329,23 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
       (stage) => watcherFailed(stage, failed),
     );
   };
-  const leaveBeforeLaunch = (ready: () => void, failed: AppFailure, input?: string) => {
+  const leaveBeforeLaunch = (
+    ready: () => void,
+    failed: AppFailure,
+    input?: string,
+    hdmi?: NativeHdmiHandoff | null,
+  ) => {
     if (disposed) {
       return;
     }
-    const path = WATCHER_PATHS.leave + (input ? "?input=" + encodeURIComponent(input) : "");
+    const waitMs = hdmi?.automatic ? AUTOMATIC_WATCHER_WAIT_MS : undefined;
+    const path =
+      WATCHER_PATHS.leave + (input ? "?input=" + encodeURIComponent(input) : "") + (hdmi?.deviceOn ? "&on=1" : "");
     readNativeHome((confirmed) => {
       if (confirmed) {
         ready();
       } else {
-        afterWatcher((accepted, denied) => requestLeave(path, accepted, denied), ready, failed);
+        afterWatcher((accepted, denied) => requestLeave(path, accepted, denied), ready, failed, waitMs);
       }
     });
   };
@@ -571,7 +580,7 @@ export const createNativeNavigation = (host: NativeHost): NativeNavigation => {
             }, VIEWER_ANSWER_LIMIT_MS);
           }
         };
-        leaveBeforeLaunch(leave, failed, hdmi ? inputName(source) : LIVE_TV_INPUT);
+        leaveBeforeLaunch(leave, failed, hdmi ? inputName(source) : LIVE_TV_INPUT, hdmi);
         return true;
       },
     },

@@ -33,9 +33,9 @@ export interface InputsService extends Store<InputsSnapshot> {
   alwaysVisible(source: InputSource): boolean;
   /**
    * For this long, a console that is on gets the screen, because it is what switched the TV on. `known` is the input
-   * of one that is certainly on, for example "HDMI:1".
+   * of one that is certainly on, for example "HDMI:1". With `delayMs`, it has to stay on for that long first.
    */
-  awaitConsole(ms: number, known?: string | null): void;
+  awaitConsole(ms: number, known?: string | null, delayMs?: number): void;
   canLearnIpControlInput(): boolean;
   dispose(): void;
   hasRecognizedDevice(source: InputSource): boolean;

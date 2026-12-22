@@ -108,6 +108,7 @@ function harness(options = {}) {
   const context = {
     onSwitchedOn: options.onSwitchedOn,
     version: options.pageVersion,
+    elapsed: options.standby && (() => clock - options.standby()),
     window,
     document,
     XMLHttpRequest,
@@ -527,9 +528,12 @@ test("the page passes on how long a console may still turn out to have switched 
   h.requests[2].reply({ awaitConsoleMs: 20000 });
   h.A.homewatch.request("/home");
   h.requests[3].reply({ awaitConsoleMs: 9000, consoleOn: null });
+  h.A.homewatch.request("/home");
+  h.requests[4].reply({ awaitConsoleMs: 12000, consoleDelayMs: 3000, consoleOn: "HDMI:1" });
   assert.deepEqual(heard, [
-    [27000, "HDMI:1"],
-    [9000, null],
+    [27000, "HDMI:1", 0],
+    [9000, null, 0],
+    [12000, null, 3000],
   ]);
 });
 
@@ -700,15 +704,41 @@ test("cancelling an older stock Home escape preserves the newer leave state", ()
 });
 
 test("typed watcher remains idle after readiness and retains request deadlines", () => {
-  const h = harness({ version: "10.0" });
-  h.A.homewatch.start();
-  assert.equal(h.requests[0].timeout, 750);
-  h.requests[0].reply();
-  h.advance(60000);
-  assert.equal(h.requests.length, 1);
-  assert.equal(h.timers.size, 0);
-  h.A.homewatch.request("/home");
-  assert.equal(h.requests[1].timeout, 1500);
+  for (const [version, deadline] of [
+    ["9.0", 1500],
+    ["10.0", 4000], // the first answer after standby can take 3 seconds
+  ]) {
+    const h = harness({ version });
+    h.A.homewatch.start();
+    assert.equal(h.requests[0].timeout, 750);
+    h.requests[0].reply();
+    h.advance(60000);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.timers.size, 0);
+    h.A.homewatch.request("/home");
+    assert.equal(h.requests[1].timeout, deadline);
+  }
+});
+
+test("the page notices by itself that the TV was in standby", () => {
+  const heard = [];
+  let standby = 0;
+  const h = harness({ version: "10.0", onSwitchedOn: (...told) => heard.push(told), standby: () => standby });
+  const away = (awakeMs, standbyMs) => {
+    h.document.hidden = true;
+    h.events.visibilitychange();
+    h.advance(awakeMs);
+    standby += standbyMs;
+    h.advance(standbyMs);
+    h.document.hidden = false;
+    h.events.visibilitychange();
+  };
+  away(3600000, 0);
+  assert.deepEqual(heard, [], "an app was open for an hour");
+  away(5000, 60000);
+  assert.deepEqual(heard, [[30000, null]]);
+  away(5000, 0);
+  assert.equal(heard.length, 1);
 });
 
 test("the page restarts a service that the TV ended behind an open app", () => {

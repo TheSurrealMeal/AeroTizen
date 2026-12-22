@@ -806,6 +806,24 @@ test("a launch that never hides the launcher stays quiet while another attempt f
   }
 });
 
+test("a console that takes the screen by itself does not wait for a slow helper, and a tile does", () => {
+  for (const [automatic, waitMs] of [
+    [true, 400],
+    [false, 4000],
+  ]) {
+    const h = harness({ visible: true, platform: "10.0" });
+    const source = { type: "HDMI", number: 1 };
+    h.A.homewatch.openNativeViewer(source, { label: "PlayStation 5", fallback() {}, automatic, deviceOn: automatic });
+    const input = "?input=HDMI%3A1" + (automatic ? "&on=1" : "");
+    assert.equal(h.requests[0].url, leaveUrl + input, "it hears about the input anyway");
+    assert.equal(h.inputs.length, 0);
+    h.timers.find((timer) => timer.ms === waitMs).fn();
+    assert.equal(h.inputs.length, 1);
+    assert.equal(h.launches.at(-1).id, "org.tizen.tv-viewer");
+    assert.equal(h.requests[0].aborted, undefined);
+  }
+});
+
 test("a TV that never answers does not block the tiles for good", () => {
   for (const silent of ["setSource", "launch"]) {
     for (const [away, toasts] of [

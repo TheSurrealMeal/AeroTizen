@@ -15,6 +15,9 @@ const RESTORE_DELAY_MS = 1_000;
 // A TV that is on usually switches to a console by itself, so that gets the first chance.
 const CONSOLE_DELAY_MS = 3_000;
 const CONSOLE_RETRY_MS = 2_000;
+// The TV lists a console that switched it on as off until its picture comes in, which takes a few seconds.
+const CONSOLE_LOOK_MS = 1_200;
+const CONSOLE_LOOKS = 10;
 const CONSOLE_ATTEMPTS = 3;
 
 const replyRecord = (value: unknown): Readonly<Record<string, unknown>> | null =>
@@ -67,10 +70,14 @@ export const createInputsService = ({
   let restoreTimer: number | undefined;
   // Runs out when a console can no longer be what switched the TV on.
   let consoleDeadline: number | undefined;
+  let consoleDelayMs = 0;
   // Somebody has used the launcher since the TV was switched on, so no console takes the screen by itself.
   let consoleDeclined = false;
   let consoleTimer: number | undefined;
+  let consoleLook: number | undefined;
   let consoleTurn = 0;
+  // The launcher is putting a console on screen, so nothing starts that a second time.
+  let consoleOpening = false;
   // Which consoles were on at the last reading, as long as the launcher stays on screen.
   let consolesOn: readonly string[] | null = null;
   const alwaysVisible = (source: InputSource) =>
@@ -251,6 +258,8 @@ export const createInputsService = ({
       if (
         !platform.openNative(source, {
           label: displayLabel(source),
+          automatic: !!again,
+          deviceOn: source.connected === true,
           fallback: failed,
           unconfirmed: again,
           selectSource: async () => (await requestIpControl({ action: "switch", port }))?.status === "switched",
@@ -266,7 +275,14 @@ export const createInputsService = ({
           notify(platform.native ? "inputs.couldNotShow" : "inputs.wouldSwitch", { input: displayLabel(source) });
         }
       };
-      if (!platform.openNative(source, { label: displayLabel(source), fallback: failed, unconfirmed: again })) {
+      const hdmi = {
+        label: displayLabel(source),
+        automatic: !!again,
+        deviceOn: source.connected === true,
+        fallback: failed,
+        unconfirmed: again,
+      };
+      if (!platform.openNative(source, hdmi)) {
         failed();
       }
       return;
@@ -278,21 +294,39 @@ export const createInputsService = ({
   };
   const leaveConsole = () => {
     consoleTurn++;
+    consoleOpening = false;
     if (consoleTimer !== undefined) {
       timers.clearTimeout(consoleTimer);
       consoleTimer = undefined;
     }
   };
+  const stopLooking = () => {
+    if (consoleLook !== undefined) {
+      timers.clearTimeout(consoleLook);
+      consoleLook = undefined;
+    }
+  };
   const stopAwaitingConsole = () => {
     leaveConsole();
+    stopLooking();
     if (consoleDeadline !== undefined) {
       timers.clearTimeout(consoleDeadline);
       consoleDeadline = undefined;
     }
     consoleDeclined = false;
   };
+  const lookForConsole = (left: number) => {
+    // A reading that is already under way will do.
+    if (!pending) {
+      service.load();
+    }
+    if (left > 1 && consoleDeadline !== undefined) {
+      consoleLook = timers.setTimeout(() => lookForConsole(left - 1), CONSOLE_LOOK_MS);
+    }
+  };
   const declineConsole = () => {
     leaveConsole();
+    stopLooking();
     consoleDeclined = consoleDeadline !== undefined;
   };
   const activeConsoles = () =>
@@ -320,8 +354,10 @@ export const createInputsService = ({
   const openConsole = (source: InputSource, attempt: number) => {
     stopAwaitingConsole();
     const turn = consoleTurn;
+    consoleOpening = true;
     openSource(source, ++selection, () => {
       if (disposed || turn !== consoleTurn || attempt >= CONSOLE_ATTEMPTS || platform.isHidden()) {
+        consoleOpening = consoleOpening && turn !== consoleTurn;
         return false;
       }
       planConsole(sourceKey(source), attempt + 1, CONSOLE_RETRY_MS);
@@ -342,7 +378,11 @@ export const createInputsService = ({
       return;
     }
     if (consoleDeadline !== undefined && !consoleDeclined) {
-      openConsole(consoles[0], 1);
+      if (consoleDelayMs) {
+        planConsole(sourceKey(consoles[0]), 1, consoleDelayMs);
+      } else {
+        openConsole(consoles[0], 1);
+      }
       return;
     }
     const cameOn = before && consoles.find((source) => !before.includes(sourceKey(source)));
@@ -372,11 +412,12 @@ export const createInputsService = ({
       };
     },
     alwaysVisible,
-    awaitConsole(ms, known) {
-      if (disposed || !platform.native || consoleDeclined) {
+    awaitConsole(ms, known, delayMs = 0) {
+      if (disposed || !platform.native || consoleDeclined || consoleOpening || platform.isHidden()) {
         return;
       }
       stopAwaitingConsole();
+      consoleDelayMs = delayMs;
       // Reading the inputs takes a while just after standby, and the last reading has all it takes to open this one.
       const source = known && store.getSnapshot().sources.find((item) => sourceKey(item) === known);
       if (source && isConsoleName(source.editName) && !platform.isHidden()) {
@@ -384,10 +425,7 @@ export const createInputsService = ({
         return;
       }
       consoleDeadline = timers.setTimeout(stopAwaitingConsole, ms);
-      // A reading that is already under way will do.
-      if (!pending) {
-        service.load();
-      }
+      lookForConsole(CONSOLE_LOOKS);
     },
     hasRecognizedDevice,
     isVisible,
@@ -482,6 +520,8 @@ export const createInputsService = ({
         }),
         platform.subscribeVisibility(() => {
           if (platform.isHidden()) {
+            pending?.(); // no answer comes in while the page is stopped
+            pending = undefined;
             consolesOn = null;
             if (consoleDeclined) {
               leaveConsole();
@@ -495,7 +535,9 @@ export const createInputsService = ({
             service.leave();
           }
           wasHidden = false;
-          service.load();
+          if (!pending) {
+            service.load();
+          }
         }),
       ];
       if (platform.native) {

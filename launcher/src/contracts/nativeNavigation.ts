@@ -6,6 +6,10 @@ export interface NativeWatcher {
 }
 
 export interface NativeHdmiHandoff {
+  /** Nobody pressed anything, so the helper only gets a moment to answer. It hears about this input anyway. */
+  readonly automatic?: boolean;
+  /** The device is on by now, which the helper may not have read yet. */
+  readonly deviceOn?: boolean;
   fallback(): void;
   readonly label: string;
   selectSource?(): Promise<boolean>;

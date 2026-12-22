@@ -9,6 +9,7 @@ exports.installHomeWatcher = (context, catalog = appCatalog) => {
   const service = createHomeWatcherService({
     appId: runtime.config.APP_ID,
     catalog,
+    elapsed: context.elapsed,
     now: () => context.Date?.now() ?? Date.now(),
     onSwitchedOn: context.onSwitchedOn,
     platform: createHomeWatcherPlatform({

@@ -5,6 +5,11 @@ import type { AppCatalog } from "../shared/apps/appCatalog";
 import { sourceKey } from "../shared/inputs/inputSources";
 
 const REQUEST_TIMEOUT_MS = 1_500;
+// Measured on a 2026 U8000H: just after standby the first answer takes 2 to 3 seconds.
+const SLOW_REQUEST_TIMEOUT_MS = 4_000;
+// This page's own clock stands still in standby, while the time of day goes on.
+const STANDBY_LAG_MS = 5_000;
+const SWITCHED_ON_MS = 30_000;
 const READINESS_REQUEST_TIMEOUT_MS = 750;
 const READINESS_RETRY_DELAY_MS = 200;
 const APPCONTROL_FALLBACK_DELAY_MS = 1_500;
@@ -33,9 +38,11 @@ interface StartupAttempt {
 interface Dependencies {
   appId: string;
   catalog: Pick<AppCatalog, "preloadedStoreId">;
+  /** Milliseconds on a clock that stands still while the TV is in standby. */
+  elapsed?(): number;
   now(): number;
   /** Somebody just switched the TV on. For this long, a console can still turn out to have done it, or this one did. */
-  onSwitchedOn?(consoleWithinMs: number, consoleOn: string | null): void;
+  onSwitchedOn?(consoleWithinMs: number, consoleOn: string | null, delayMs?: number): void;
   platform: HomeWatcherPlatform;
   timers: Pick<Window, "clearTimeout" | "setTimeout">;
   /** What this page runs. A service that runs something else is left over from before an update. */
@@ -60,6 +67,7 @@ const cancelled = (error: unknown) =>
 export const createHomeWatcherService = ({
   appId,
   catalog,
+  elapsed,
   now,
   onSwitchedOn,
   platform,
@@ -74,12 +82,20 @@ export const createHomeWatcherService = ({
   let transition = 0;
   let homeRequest = 0;
   const requests = new Set<() => void>();
+  let requestTimeoutMs = 0;
+  const commandTimeout = () => {
+    requestTimeoutMs ||=
+      platform.platformVersion() >= WRT_FIRST_PLATFORM ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    return requestTimeoutMs;
+  };
+  const standbyLag = () => (elapsed ? now() - elapsed() : 0);
+  let lag = standbyLag();
 
   const request = (
     path: string,
     done: (value: HomeWatcherReply) => void,
     failed: () => void,
-    timeoutMs = REQUEST_TIMEOUT_MS,
+    timeoutMs = commandTimeout(),
   ) => {
     let active = true;
     let release = () => {};
@@ -347,7 +363,9 @@ export const createHomeWatcherService = ({
         if (!superseded()) {
           platform.flushDiagnostics();
           if (path === PATHS.home && typeof value.awaitConsoleMs === "number") {
-            onSwitchedOn?.(value.awaitConsoleMs, typeof value.consoleOn === "string" ? value.consoleOn : null);
+            const delayMs = typeof value.consoleDelayMs === "number" ? value.consoleDelayMs : 0;
+            const consoleOn = !delayMs && typeof value.consoleOn === "string" ? value.consoleOn : null;
+            onSwitchedOn?.(value.awaitConsoleMs, consoleOn, delayMs);
           }
           done?.(value);
         }
@@ -402,12 +420,18 @@ export const createHomeWatcherService = ({
       return;
     }
     keepAlive();
+    const before = lag;
+    lag = standbyLag();
     if (platform.isHidden()) {
       // The TV stops this page soon, so this is the last chance to say so.
       inform(PATHS.hidden);
       return;
     }
     leaving = false;
+    // The helper says so too, but it is slow at that moment.
+    if (lag - before > STANDBY_LAG_MS) {
+      onSwitchedOn?.(SWITCHED_ON_MS, null);
+    }
     tell(PATHS.home, ({ apps }) => {
       // The TV restarted the service, and it could not read back which apps are installed.
       if (inventory !== null && Array.isArray(apps) && !apps.length) {

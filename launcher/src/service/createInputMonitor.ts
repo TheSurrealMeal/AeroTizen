@@ -4,6 +4,7 @@ const VIDEO_SOURCE_PROPERTY = "VIDEOSOURCE";
 const HDMI = "HDMI";
 const READ_TIMEOUT_MS = 1_000;
 const READ_PATIENCE_MS = 2_000;
+const READ_ATTEMPTS = 2;
 const MAX_REPORT_CHARACTERS = 4_096;
 
 export interface InputMonitorHost {
@@ -156,7 +157,7 @@ export const createInputMonitor = <Timer>(
      * Reads the inputs again. `done` is called once, also when the TV does not answer. A call during a
      * reading waits for that one, because two at once only slow the TV down.
      */
-    refresh(done: () => void, patienceMs = READ_PATIENCE_MS) {
+    refresh(done: () => void) {
       if (waiters) {
         waiters.push(done);
         return;
@@ -181,7 +182,7 @@ export const createInputMonitor = <Timer>(
       };
       const attempt = (left: number) => {
         read((inputs) => {
-          const canRetry = left > 0 && now() - startedAt < patienceMs && !!host?.systeminfo?.getPropertyValue;
+          const canRetry = left > 0 && now() - startedAt < READ_PATIENCE_MS && !!host?.systeminfo?.getPropertyValue;
           if (inputs || (open && !canRetry)) {
             settle(inputs);
           } else if (open) {
@@ -189,7 +190,7 @@ export const createInputMonitor = <Timer>(
           }
         }, settle);
       };
-      attempt(Math.ceil(patienceMs / READ_TIMEOUT_MS) - 1);
+      attempt(READ_ATTEMPTS - 1);
     },
     /** What the launcher page read. It only counts on a TV that does not tell a background service. */
     learn(inputs: readonly InputReading[]) {
@@ -202,8 +203,11 @@ export const createInputMonitor = <Timer>(
     readings: () => readings,
     /** Whether the TV tells the background service itself, or null before the first try. */
     isReadable: () => answers,
-    /** Which devices are on and since when, for a restarted service. */
-    memory: (): InputMemory => {
+    /** Which devices are on and since when, for a restarted service. Null when nobody knows. */
+    memory: (): InputMemory | null => {
+      if (!known) {
+        return null;
+      }
       const memory: Record<string, number | null> = {};
       Object.keys(devices).forEach((key) => {
         memory[key] = devices[key].since;
@@ -223,6 +227,10 @@ export const createInputMonitor = <Timer>(
       devices = {};
       known = false;
       readAt = 0;
+    },
+    /** From now on it counts as read just now, so that nothing reads it while there is something better to do. */
+    postpone() {
+      readAt = now();
     },
     isOn: (key: string) => (known ? has(devices, key) : null),
     /** Whether a game console is on there. */

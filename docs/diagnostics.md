@@ -88,8 +88,9 @@ restarts of the service. In an export they use these fields:
 | App opened elsewhere | `watcher.blocked` | `reason: another app is active`, `app_id` |
 | App still starting | `watcher.checking` | `action: watch`, `app_id` |
 | The TV said it is on, after standby | `watcher.checking` | `action: status`, `status: ok`, `line`: which question it answered, `code`: milliseconds |
-| Inputs read after standby | `watcher.checking` | `action: hdmi`, `status`, `code`: milliseconds |
-| Console that switched the TV on, so the launcher opens to put it on screen | `watcher.checking` | `action: hdmi`, `status: unconfirmed`, `line`: port |
+| Service held up while the TV woke up | `watcher.checking` | `action: status`, `status: failed`, `code`: milliseconds |
+| Console that took the screen just after the TV was switched on, so the launcher opens to put it there itself | `watcher.checking` | `action: hdmi`, `status: unconfirmed`, `line`: port |
+| Device that had only dropped its signal, so it gets more time from then on | `watcher.checking` | `action: hdmi`, `status: failed`, `line`: port |
 | What the TV itself is set to, as the launcher page reads it | `watcher.capability` | `action: hdmi` with `line`: port, or `action: live_tv`, and `status: accepted` |
 | Service that makes room for another version | `service.exit` | `action: apply` |
 | App that runs in the background as the TV wakes up | `watcher.checking` | `action: watch`, `status: unconfirmed`, `app_id`, `line`: 1 Netflix, 2 Prime Video, 3 Disney+, 4 YouTube, `code`: milliseconds since it was first seen |

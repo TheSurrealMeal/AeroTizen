@@ -252,7 +252,7 @@ test("a console that switched the TV on gets the screen as soon as the TV notice
   h.service.awaitConsole(30000);
   assert.deepEqual(
     [...h.timeouts.values()].map(({ ms }) => ms),
-    [30000],
+    [30000, 1200],
   );
   assert.equal(h.native.length, 0);
   h.state.report = consoleOn;
@@ -293,6 +293,56 @@ test("a console that the helper knows about is opened without reading the inputs
   assert.deepEqual(h.toasts, []);
 });
 
+test("the inputs are looked at every second or so after switch-on, without a word from the TV", () => {
+  const h = harness();
+  h.state.report = consoleOff;
+  h.service.start();
+  h.service.awaitConsole(30000);
+  h.runTimeout(1200);
+  h.runTimeout(1200);
+  assert.equal(h.native.length, 0);
+  h.state.report = consoleOn;
+  h.runTimeout(1200);
+  assert.deepEqual(h.native, [PS5]);
+  assert.equal(h.timeouts.size, 0);
+
+  const none = harness();
+  none.state.report = consoleOff;
+  none.service.start();
+  const before = none.state.reads;
+  none.service.awaitConsole(30000);
+  const waiting = () => [...none.timeouts.values()].filter(({ ms }) => ms === 1200).length;
+  while (waiting()) none.runTimeout(1200);
+  assert.equal(none.state.reads - before, 10, "but not for long");
+  none.service.awaitConsole(30000);
+  assert.equal(waiting(), 1);
+  [...none.keys][0]();
+  assert.equal(waiting(), 0, "and not once somebody uses the launcher");
+});
+
+test("a console that was only off for a moment gets the screen back once it stays on", () => {
+  for (const [name, meanwhile, opens] of [
+    ["it stays on", () => {}, true],
+    ["it goes off again", (h) => ((h.state.report = consoleOff), h.service.load()), false],
+    ["a key", (h) => [...h.keys][0](), false],
+  ]) {
+    const h = harness();
+    h.state.report = consoleOff;
+    h.service.start();
+    h.service.awaitConsole(12000, null, 3000);
+    h.state.report = consoleOn;
+    h.service.load();
+    h.service.load();
+    assert.equal(h.native.length, 0, name);
+    meanwhile(h);
+    h.runTimeout(3000);
+    assert.equal(h.native.length, opens ? 1 : 0, name);
+    h.service.awaitConsole(30000);
+    h.service.load();
+    assert.equal(h.native.length, opens ? 1 : 0, name + ", and then the usual rules apply");
+  }
+});
+
 test("nothing takes the screen from somebody who uses the launcher, and never after the time is up", () => {
   for (const [name, stop] of [
     ["a key", (h) => [...h.keys][0]()],
@@ -326,7 +376,7 @@ test("only a console gets the screen, not another device", () => {
   h.state.report = { connected: [{ type: "HDMI", number: 2, editName: "Soundbar" }], disconnected: [PS5] };
   h.service.load();
   assert.equal(h.native.length, 0);
-  assert.equal(h.timeouts.size, 1);
+  assert.equal(h.timeouts.size, 2);
 });
 
 test("a console that comes on while the launcher is on screen gets it, unless the TV is faster or somebody objects", () => {
@@ -350,6 +400,46 @@ test("a console that comes on while the launcher is on screen gets it, unless th
     h.service.load();
     assert.equal(h.native.length + h.timeouts.size, opens ? 1 : 0, name);
   }
+});
+
+test("a console that is being opened is not opened again, and one behind an app not at all", () => {
+  const h = harness();
+  h.state.report = consoleOn;
+  h.service.start();
+  h.service.awaitConsole(30000);
+  assert.equal(h.native.length, 1);
+  assert.equal(h.state.handoff.automatic, true);
+  h.service.awaitConsole(28000, "HDMI:1"); // now the helper says so too
+  assert.equal(h.native.length, 1);
+  h.state.hidden = true;
+  [...h.visibility][0]();
+  h.service.awaitConsole(28000, "HDMI:1"); // a late answer
+  assert.equal(h.timeouts.size, 0);
+  h.state.hidden = false;
+  [...h.visibility][0]();
+  assert.equal(h.native.length, 1, "somebody left the console for the launcher");
+  h.service.show(h.service.getSnapshot().sources[0]);
+  assert.equal(h.native.length, 2);
+  assert.equal(h.state.handoff.automatic, false, "a tile waits for the helper");
+  assert.equal(h.state.handoff.deviceOn, true);
+});
+
+test("a reading from before the launcher was hidden does not hold up the next one", () => {
+  const h = harness();
+  h.service.start();
+  h.state.deferred = true;
+  h.service.load();
+  h.state.hidden = true;
+  [...h.visibility][0]();
+  h.state.hidden = false;
+  [...h.visibility][0]();
+  assert.equal(h.pending.length, 2);
+  h.service.awaitConsole(30000);
+  assert.equal(h.pending.length, 2, "one at a time");
+  h.pending[0](consoleOff);
+  assert.equal(h.native.length, 0);
+  h.pending[1](consoleOn);
+  assert.equal(h.native.length, 1);
 });
 
 test("a reading that is cut short does not keep a console from the screen", () => {
