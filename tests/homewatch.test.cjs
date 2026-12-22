@@ -645,6 +645,34 @@ test("typed watcher remains idle after readiness and retains request deadlines",
   assert.equal(h.requests[1].timeout, 1500);
 });
 
+test("the page restarts a service that the TV ended behind an open app", () => {
+  const h = harness({ version: "10.0" });
+  const hide = (hidden) => {
+    h.document.hidden = hidden;
+    h.events.visibilitychange();
+  };
+  hide(true);
+  h.advance(30000);
+  assert.equal(h.requests.length, 1);
+  h.requests[0].reply();
+  h.advance(30000);
+  assert.equal(h.requests.length, 2, "it keeps looking");
+  assert.equal(h.calls.length, 0);
+  h.requests[1].fail();
+  h.requests[2].fail(); // asked once more before it is started again
+  h.loadWrt();
+  assert.deepEqual(h.calls, [{ wrt: true }]);
+  h.requests[3].reply();
+  h.advance(30000);
+  assert.equal(h.requests.length, 5);
+  h.requests[4].reply();
+  hide(false);
+  h.requests[5].reply();
+  h.advance(60000);
+  assert.equal(h.requests.length, 6, "the launcher on screen notices by itself");
+  assert.equal(h.timers.size, 0);
+});
+
 test("typed watcher disposal releases module loading, requests, timers and visibility listener", () => {
   const h = harness({ version: "10.0" });
   let delivered = 0;

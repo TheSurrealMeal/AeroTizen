@@ -89,6 +89,8 @@ restarts of the service. In an export they use these fields:
 | App still starting | `watcher.checking` | `action: watch`, `app_id` |
 | Slow list of apps | `watcher.checking` | `action: list`, `status`, `code`: milliseconds, `line`: answered, `column`: asked |
 | Launcher opened, or refused | `app.launch_accepted`, `app.launch_failed` | The launcher's `app_id` |
+| Why it was opened | `watcher.launch` | `reason`. `on`: the TV was switched on. `off`: the device behind the open input was switched off |
+| App opened while the launcher was on its way, then given back | `handoff.accepted` | `action: watch`, `app_id` |
 
 Names, email addresses, TV friendly names, account data, credentials, network addresses,
 content titles and persistent TV/backup identifiers are outside the logging schema.

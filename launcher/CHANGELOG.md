@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.7.102 (2026-12-22)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first evening on a real U8000H.
+
+
+### Bug Fixes
+
+* **service:** open the launcher within about 7 seconds of standby instead of 17, on a TV that answers slowly when it wakes up
+* **service:** leave an app alone when its button on the remote switched the TV on
+* **service:** read the inputs correctly while the TV wakes up, so that a console that switched it on keeps the screen
+* **service:** give the screen back to an app that is opened while the launcher is on its way
+* **service:** return from an app without waiting for apps that cannot open by themselves
+* **service:** remember which apps were in memory when the TV restarts the service
+* **service:** after a power-on, look at every app before the launcher opens, because the TV starts the service up to a minute late and people do not wait for it
+* **service:** open the launcher once after a power-on, while it is still starting
+* **service:** keep the Art Mode check on a Tizen 10 Frame that answers late after a power-on
+* **service:** log when the TV can list its inputs again
+* **launcher:** start the service again when the TV ends it behind an open app
+
 ## 3.7.101 (2026-12-22)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release.

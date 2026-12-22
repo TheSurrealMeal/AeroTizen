@@ -11,6 +11,7 @@ const APPCONTROL_FALLBACK_DELAY_MS = 1_500;
 const SERVICE_START_TIMEOUT_MS = 30_000;
 const APPCONTROL_FALLBACK_PLATFORM = 9;
 const WRT_FIRST_PLATFORM = 10;
+const KEEP_ALIVE_INTERVAL_MS = 30_000;
 const HOME_CONTROL_PROTOCOL = 1;
 const INVENTORY_QUERY = PATHS.apps + "?ids=";
 const HANDOFF_PATH = /^\/(home|leave|watch)(\?|$)/;
@@ -346,10 +347,32 @@ export const createHomeWatcherService = ({
       },
     );
   };
+  // The TV can end the service while an app is open, and not every TV starts it again. This page keeps
+  // running behind the app, so it looks after the service for as long as it is hidden.
+  let keepAliveTimer: number | undefined;
+  const keepAlive = () => {
+    timers.clearTimeout(keepAliveTimer);
+    keepAliveTimer = undefined;
+    if (disposed || !platform.available || !platform.isHidden()) {
+      return;
+    }
+    keepAliveTimer = timers.setTimeout(() => {
+      if (starting) {
+        keepAlive();
+        return;
+      }
+      request(PATHS.status, keepAlive, () => {
+        platform.record("service.unavailable", { action: "status", error: "RequestFailed" });
+        start();
+        keepAlive();
+      });
+    }, KEEP_ALIVE_INTERVAL_MS);
+  };
   const unwatch = platform.subscribeVisibility(() => {
     if (disposed) {
       return;
     }
+    keepAlive();
     if (platform.isHidden()) {
       // The TV stops this page soon, so this is the last chance to say so.
       inform(PATHS.hidden);
@@ -454,6 +477,7 @@ export const createHomeWatcherService = ({
       homeRequest++;
       starting?.cancel();
       starting = undefined;
+      timers.clearTimeout(keepAliveTimer);
       [...requests].forEach((cancel) => cancel());
       requests.clear();
       unwatch();

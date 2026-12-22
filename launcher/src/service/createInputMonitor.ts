@@ -1,7 +1,7 @@
 const VIDEO_SOURCE_PROPERTY = "VIDEOSOURCE";
 const HDMI = "HDMI";
 const READ_TIMEOUT_MS = 1_000;
-const READ_ATTEMPTS = 2;
+const READ_PATIENCE_MS = 2_000;
 const MAX_REPORT_CHARACTERS = 4_096;
 const CONSOLE_NAME = /play ?station|\bps ?[1-9]\b|xbox|nintendo|\bswitch\b|steam|game|console/i;
 
@@ -99,6 +99,8 @@ export const createInputMonitor = <Timer>(
   let answers: boolean | null = null;
   let known = false;
   let readAt = 0;
+  // Everyone who waits for the reading that is under way.
+  let waiters: (() => void)[] | null = null;
   const update = (inputs: readonly InputReading[]) => {
     const next: Record<string, InputDevice> = {};
     inputs.forEach(({ key, console, on }) => {
@@ -116,47 +118,77 @@ export const createInputMonitor = <Timer>(
       .filter((key) => matches(devices[key]))
       .sort((a, b) => (devices[b].since || 0) - (devices[a].since || 0))[0] || null;
   const consoleOn = () => find((device) => device.console);
-  const read = (done: (inputs: InputReading[] | null) => void) => {
+  // `done` gets null when the TV takes too long. `late` gets an answer that comes after that.
+  const read = (done: (inputs: InputReading[] | null) => void, late: (inputs: InputReading[]) => void) => {
     const system = host?.systeminfo;
     if (!system?.getPropertyValue) {
       done(null);
       return;
     }
-    let active = true;
+    let waiting = true;
+    let deadline: Timer | undefined;
     const finish = (value?: unknown) => {
-      if (active) {
-        active = false;
-        clock.clearTimeout(deadline);
-        done(readInputs(value));
+      const inputs = readInputs(value);
+      if (waiting) {
+        waiting = false;
+        if (deadline !== undefined) {
+          clock.clearTimeout(deadline);
+        }
+        done(inputs);
+      } else if (inputs) {
+        late(inputs);
       }
     };
-    const deadline = clock.setTimeout(() => finish(), READ_TIMEOUT_MS);
     try {
       system.getPropertyValue(VIDEO_SOURCE_PROPERTY, finish, () => finish());
     } catch {
       finish();
     }
+    // Set after the call: just after standby the call itself can hold up this process for seconds, and
+    // its answer comes right behind it.
+    if (waiting) {
+      deadline = clock.setTimeout(() => finish(), READ_TIMEOUT_MS);
+    }
   };
   return {
-    /** Reads the inputs again. `done` is called once, also when the TV does not answer. */
-    refresh(done: () => void) {
-      readAt = now();
+    /**
+     * Reads the inputs again. `done` is called once, also when the TV does not answer. A call during a
+     * reading waits for that one, because two at once only slow the TV down.
+     */
+    refresh(done: () => void, patienceMs = READ_PATIENCE_MS) {
+      if (waiters) {
+        waiters.push(done);
+        return;
+      }
+      const startedAt = now();
+      readAt = startedAt;
+      waiters = [done];
+      let open = true;
+      const settle = (inputs: InputReading[] | null) => {
+        if (inputs) {
+          readings = inputs;
+          update(inputs);
+        }
+        answers = answers || !!inputs;
+        report?.(inputs);
+        if (open) {
+          open = false;
+          const waiting = waiters || [];
+          waiters = null;
+          waiting.forEach((waiter) => waiter());
+        }
+      };
       const attempt = (left: number) => {
         read((inputs) => {
-          if (inputs) {
-            readings = inputs;
-            update(inputs);
-          }
-          if (inputs || !left || !host?.systeminfo?.getPropertyValue) {
-            answers = answers || !!inputs;
-            report?.(inputs);
-            done();
-          } else {
+          const canRetry = left > 0 && now() - startedAt < patienceMs && !!host?.systeminfo?.getPropertyValue;
+          if (inputs || (open && !canRetry)) {
+            settle(inputs);
+          } else if (open) {
             attempt(left - 1);
           }
-        });
+        }, settle);
       };
-      attempt(READ_ATTEMPTS - 1);
+      attempt(Math.ceil(patienceMs / READ_TIMEOUT_MS) - 1);
     },
     /** What the launcher page read. It only counts on a TV that does not tell a background service. */
     learn(inputs: readonly InputReading[]) {

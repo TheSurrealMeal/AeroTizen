@@ -26,6 +26,8 @@ export interface WatcherSession {
   readonly apps: readonly string[];
   readonly history: readonly TvCheckEntry[];
   readonly homeSignal: HomeSignalMemory;
+  /** The apps that were running, on screen or not. */
+  readonly inMemory: readonly string[];
   readonly input: WatchedInput | null;
   readonly inputsOn: InputMemory;
   readonly launcher: LauncherMemory;
@@ -121,6 +123,7 @@ const readSession = (input: unknown): WatcherSession | null => {
     apps: value.apps,
     history: readHistory(value.history),
     homeSignal: readHomeSignal(value.homeSignal),
+    inMemory: isIdList(value.inMemory) ? value.inMemory : [],
     input: readInput(value.input),
     inputsOn: readInputsOn(value.inputsOn),
     launcher: readLauncher(value.launcher),
@@ -176,6 +179,7 @@ export const createWatcherSession = (storage: HomePreference | null, clock: Boot
         apps: session.apps,
         history: session.history,
         homeSignal: session.homeSignal,
+        inMemory: session.inMemory,
         input: session.input && { key: session.input.key, seenOn: session.input.seenOn },
         inputsOn: session.inputsOn,
         launcher: session.launcher,

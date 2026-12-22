@@ -44,7 +44,7 @@ const answerOf = (status: AppAnswer | null, unavailable: boolean): Answer => {
 export const createTvLog = (write: (fact: TvFact) => void, now: () => number) => {
   const answers: Record<string, Answer | undefined> = {};
   const silences: Record<string, number> = {};
-  const inputs: Record<string, boolean> = {};
+  let inputs: Record<string, boolean> = {};
   let inputsReadable: boolean | null = null;
   let power = "";
   let answered = 0;
@@ -115,6 +115,8 @@ export const createTvLog = (write: (fact: TvFact) => void, now: () => number) =>
           });
         }
         inputsReadable = false;
+        // The next answer is news again, also when nothing has changed by then.
+        inputs = {};
         return;
       }
       inputsReadable = true;
