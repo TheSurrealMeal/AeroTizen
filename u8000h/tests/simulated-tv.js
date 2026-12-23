@@ -6,6 +6,9 @@
 //   --wakes       the PS5 also wakes the TV
 //   --new-page    the page of 3.7.105 or later; leave it out for an older package
 //   --no-boot     no power cuts; leave it out to have them
+//   --boots --real-boot   many power cuts, after which the TV starts the helper about a minute late, like a U8000H
+//   --silent-start        with these two: the TV answers nothing for up to 75 seconds after the helper has started (it
+//                 was 28 on a 2025 Frame), and somebody opens the launcher and an app from it meanwhile
 //   --no-cec-on   the TV does not switch by itself to a PS5 that comes on while the launcher is on screen
 //   --cec=last|always|stay   which input the TV shows when the PS5 wakes it
 //   --drops=N     how often the PS5 loses its picture for a moment
@@ -43,6 +46,7 @@ const REAL = flags.includes("--real"),
   WAKES = flags.includes("--wakes"),
   REQ = flags.includes("--req"),
   REALBOOT = flags.includes("--real-boot"),
+  SILENT = flags.includes("--silent-start"),
   BOOTS = flags.includes("--boots");
 const VIEWER = Number(flag("viewer", "0.3")),
   STALLS = Number(flag("stalls", "1")),
@@ -171,6 +175,7 @@ function evening(seed, stats) {
     owner: null,
     copies: [],
     stall: 0,
+    silent: 0,
     groggy: 0,
     requests: 0,
     lastUser: "",
@@ -423,7 +428,7 @@ function evening(seed, stats) {
             at(
               slow,
               () => {
-                if (gone) return;
+                if (gone || mono < tv.silent) return;
                 if (REQ) note("      ←", o.path.slice(8));
                 const res = new EventEmitter();
                 let body,
@@ -1346,6 +1351,25 @@ function evening(seed, stats) {
     tv.bootId++;
     coldBoot();
   };
+  // Somebody opened the launcher by hand, and opens an app from it while the helper cannot ask the TV anything yet.
+  const tileAtBoot = () => {
+    while (!tv.copies.length) wait(100);
+    tv.silent = mono + span(2000, 75000);
+    wait(span(500, 12000));
+    if (tv.screen.kind !== "launcher") awaitLauncher(20000, "cold boot, settled");
+    openApp(pick(STORE.slice(0, 5)), "tile");
+    const known = Math.max(0, tv.silent - mono);
+    // The TV has to have shown the app to the helper before Home, or nothing tells the two apart.
+    wait(known + (chance(0.5) ? span(3000, 9000) : span(50000, 120000)));
+    tally("cold boot: app opened from the launcher stays", tv.screen.kind === "app");
+    if (tv.screen.kind === "app") home("Home in an app opened from the launcher during a cold boot");
+  };
+  const tally = (k, ok) => {
+    const q = (stats.returns[k] = stats.returns[k] || { n: 0, ok: 0, sum: 0, max: 0, late: [] });
+    q.n++;
+    if (ok) q.ok++;
+    else q.late.push(seed);
+  };
   const realBoot = () => {
     const warm = span(35000, 75000);
     tv.groggy = mono + warm + span(0, 20000);
@@ -1362,13 +1386,7 @@ function evening(seed, stats) {
       if (twice) at(span(5, 2500), () => boot());
     });
     show({ kind: "home" }, "Samsung TV Plus after power-on");
-    const how = r();
-    const tally = (k, ok) => {
-      const q = (stats.returns[k] = stats.returns[k] || { n: 0, ok: 0, sum: 0, max: 0, late: [] });
-      q.n++;
-      if (ok) q.ok++;
-      else q.late.push(seed);
-    };
+    const how = SILENT ? 1 : r();
     if (how < 0.4) {
       press("cold boot, nobody touches anything");
       wait(warm);
@@ -1423,6 +1441,7 @@ function evening(seed, stats) {
     at(span(3000, 6000), () => {
       if (!tv.copies.length) bootByPage();
     });
+    if (SILENT) return tileAtBoot();
     wait(warm - t + 15000);
     tally("cold boot: launcher opened by hand stays", tv.screen.kind === "launcher");
     if (tv.screen.kind !== "launcher") awaitLauncher(20000, "cold boot, settled");

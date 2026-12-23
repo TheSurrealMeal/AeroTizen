@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 # Takes the installer's place in the rehearsal. It runs the installer's own code for certificates, signing and
-# installing (cli/src), and only the connection to the TV is a stand-in. rehearse-update.sh sets CLI_SRC and HELPER.
+# installing, and only the connection to the TV is a stand-in. rehearse-update.sh sets CLI_SRC and HELPER.
 import base64, hashlib, html, io, json, os, re, sys, urllib.parse, urllib.request, webbrowser, zipfile
 
 sys.path.insert(0, os.environ["CLI_SRC"])
-from aerotizen import cli, signer
+from aerotizen import __version__, cli, signer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
 TV = "http://127.0.0.1:8001"
 DEVICE_ID = "ABCD1234EFGH5"
-VERSION = "3.2.3"
 UNSIGNED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "AeroTizen-U8000H.wgt")
 SIGNATURES = ("author-signature.xml", "signature1.xml")
 
@@ -95,7 +94,7 @@ def save_log(path):
 
 arguments = sys.argv[3:] if sys.argv[1] == "--tv" else sys.argv[1:]
 if arguments[0] == "--version":
-    print("aerotizen", VERSION)
+    print("aerotizen", __version__)
 elif arguments[0] == "discover":
     print(json.dumps({"ip": "127.0.0.1", "model": "UN55U8000H"}))
 elif arguments[0] == "launch":

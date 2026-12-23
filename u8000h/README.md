@@ -1,7 +1,9 @@
 # AeroTizen on the 2026 Samsung U8000H
 
 This branch is an unofficial build of [AeroTizen](https://github.com/helalaou/AeroTizen) 3.7.0 for one TV, the 2026
-Samsung U8000H with Tizen 10. The current version is 3.7.105. `main` in this fork is the original, without these changes.
+Samsung U8000H with Tizen 10. The current version is 3.7.106. It has all of the original's changes up to
+[d59ff50](https://github.com/helalaou/AeroTizen/commit/d59ff5067096b98b3513c51a91eb8d989cbcc3a6) from December 22, 2026.
+`main` in this fork is the original, without the changes for this TV.
 
 It was made for and tried on a UN55U8000HFXZA with firmware T-X22UDHAKUC-0100-REL-202609211801 and a PlayStation 5. It
 may work on other Samsung TVs with Tizen 10, but nobody has tried that.
@@ -29,6 +31,8 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 | Play on the PS5                          | Nothing covered it for 1 hour 40 minutes and for 53 minutes              | 3.7.103, 3.7.105 |
 | Press Home in Netflix or Prime Video     | Launcher after 4 to 6 seconds                                            | 3.7.101          |
 
+3.7.106 has only been on the simulated TV so far.
+
 ## Build and test
 
 You need Node 22, Python 3 with `cli/requirements.txt`, Chrome and `zip`. Run everything from the top folder.
@@ -50,8 +54,9 @@ This writes `AeroTizen-U8000H.wgt` and `Set up TV.command` to `build/u8000h/out`
 | `node u8000h/tests/page-update.js <old package> build/u8000h/package`                                      | An update without a restart. Unzip an older `.wgt` for the old package |
 | `u8000h/tests/rehearse-update.sh <old version>`                                                            | The whole setup window, with the installer's own code and a pretend TV |
 
-With 3.7.105, all of them pass. On the simulated TV, the PS5 got the screen 371 of 371 times when it switched the TV on,
-and the launcher never covered it for good.
+With 3.7.106, all of them pass. The simulated TV has more situations, such as power cuts and a TV that answers nothing
+for a while after it has started. They are listed at the top of [tests/simulated-tv.js](tests/simulated-tv.js). In eight of
+them, with 300 evenings each, it did exactly the same with 3.7.106 as with 3.7.105, which has been on the real TV.
 
 ## Install from a Mac
 
@@ -71,6 +76,22 @@ launcher's helper by itself after a restart if the package is signed with a part
 update that has the same author certificate. `partner-certificate` gets that second certificate for the same author.
 Version 3.3.0 of the original's installer can create partner certificates too, so this program may no longer be needed
 once the setup file uses that version.
+
+## Take over changes from the original
+
+Update `main` with GitHub's "Sync fork", then merge it into this branch. Conflicts are likely in `service/index.ts`,
+`services/createHomeWatcherService.ts`, the Settings menu and the translations. Git does not notice these:
+
+- A new language needs the texts of this branch too, or they are missing in it.
+- A new Settings page has to fit into the menu, which shows all pages and Samsung Home without scrolling.
+- `createWeatherService.ts` has to call `failed()` wherever the original gives up, or the weather stays away after standby.
+- The helper takes a `/watch` while it still loads, where the original refuses it. So it does not report `homeReady`, and
+  the page has nothing to wait for.
+- Nothing may open the launcher over a console. Where the original calls `launchSelf`, this helper goes through `reclaim`,
+  which looks at the inputs first.
+
+Then run the simulated TV with `--json` for the last version and the new one. If the numbers differ, find out why before
+the new version goes on the real TV.
 
 ## How it works
 
@@ -112,9 +133,10 @@ what is on screen, and opens the launcher when Samsung's Home, the antenna input
 - The launcher may cover an input that you pick in Samsung's Source menu. Pick it again and it stays.
 - If a console loses its picture for more than 3 seconds, the launcher takes it for switched off. It gives the screen back
   when the picture returns, and waits longer from then on.
+- Just after the TV has started, Home leads back from an app only once the helper has seen that app on screen.
 
 ## Credits
 
 AeroTizen is by Hamza El Alaoui and its contributors, under the [MIT License](../LICENSE), which also covers the changes
-here. The first commit on this branch is by NyiriOwner, from the original's pull request 445. This build is not connected
-to AeroTizen or Samsung.
+here. The first commit on this branch is by NyiriOwner, an early version of the original's pull request 445. This build is
+not connected to AeroTizen or Samsung.
