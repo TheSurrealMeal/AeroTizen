@@ -1,3 +1,4 @@
+import type { CompanionState } from "../../contracts/homeWatcher";
 import type { SamsungHomeState, TvCheckReply } from "../../contracts/tvCheck";
 
 const MAX_LINES = 26; // two columns that fit on the page, also when a few lines wrap
@@ -11,6 +12,13 @@ const SAMSUNG_HOME_STATES: Readonly<Record<SamsungHomeState, string>> = {
   misleading: "not reliable",
   "not asked": "not asked yet",
   unknown: "not reported",
+};
+
+const COMPANION_STATES: Readonly<Record<CompanionState, string>> = {
+  ready: "a second one is ready",
+  starting: "a second one is starting",
+  missing: "no second one yet",
+  failed: "the TV does not start a second one",
 };
 
 const PREFIXES: Readonly<Record<string, string>> = {
@@ -45,7 +53,18 @@ const spaceless = (text: string) => text.replace(/[\s:]/g, "");
 
 // This page is for support, so its findings stay in English and readable in one photo.
 export const describeTvCheck = (
-  { answers, checking_s, history, inputs, inputs_readable, mode, platform, samsung_home, uptime_s }: TvCheckReply,
+  {
+    answers,
+    checking_s,
+    companion,
+    history,
+    inputs,
+    inputs_readable,
+    mode,
+    platform,
+    samsung_home,
+    uptime_s,
+  }: TvCheckReply,
   names: Readonly<Record<string, string>>,
   version: string,
 ): TvCheckView => {
@@ -67,6 +86,7 @@ export const describeTvCheck = (
         name: "Helper",
         value:
           (mode === "watcher" ? "watching for " + duration(checking_s) : "not watching (" + mode + ")") +
+          (companion ? ", " + COMPANION_STATES[companion] : "") +
           (uptime_s === null ? "" : ", TV on for " + duration(uptime_s)),
       },
       { name: "TV", value: counts + answers.missing + " missing" },

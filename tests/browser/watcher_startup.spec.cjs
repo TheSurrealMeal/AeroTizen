@@ -81,15 +81,10 @@ async function setup(page, version = "10.0", legacyWorks = true) {
 }
 test.describe("compiled", () => {
   for (const version of ["9.0", "10.0"]) {
-    test("normal startup selects the expected method on Tizen " + version, async ({ page }) => {
+    test("normal startup needs only AppControl on Tizen " + version, async ({ page }) => {
       const { requests, errors } = await setup(page, version);
-      if (version === "9.0") {
-        expect(await page.evaluate(() => window.testWatcher.legacyStarts)).toBe(1);
-        expect(await page.evaluate(() => window.testWatcher.starts)).toBe(0);
-      } else {
-        expect(await page.evaluate(() => window.testWatcher.serviceId)).toBe("DclHome001.Watcher");
-        expect(await page.evaluate(() => window.testWatcher.legacyStarts)).toBe(0);
-      }
+      expect(await page.evaluate(() => window.testWatcher.legacyStarts)).toBe(1);
+      expect(await page.evaluate(() => window.testWatcher.starts)).toBe(0);
       expect(requests).toContain("/");
       expect(requests.some((path) => path.startsWith("/diagnostics/native-home"))).toBe(false);
       await page.locator("#gear").click();
@@ -114,7 +109,7 @@ test.describe("compiled", () => {
     await expect(page.locator('#grid > [data-id="regular.app"]')).toBeFocused();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => window.testWatcher.launches.includes("regular.app"));
-    expect(await page.evaluate(() => window.testWatcher.starts)).toBe(2);
+    expect(await page.evaluate(() => window.testWatcher.legacyStarts)).toBe(2);
     expect(await page.evaluate(() => window.testWatcher.launches)).toEqual(["regular.app"]);
     expect(h.requests).toContain("/watch");
     expect(h.errors).toEqual([]);

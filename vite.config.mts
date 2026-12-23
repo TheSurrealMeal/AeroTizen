@@ -28,6 +28,7 @@ const SERVICE_ENTRIES = {
   "ip-control": "service/createIpControl.ts",
   artmode: "service/createArtMode.ts",
   index: "service/index.ts",
+  spare: "service/spare.ts",
 } as const;
 const EARLY_DIAGNOSTICS_ENTRY = "diagnostics/early.ts";
 const BUILD_INFO_ENTRY = "buildInfo.ts";

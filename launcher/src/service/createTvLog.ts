@@ -15,6 +15,15 @@ const ANSWERS = {
 } as const;
 type Answer = keyof typeof ANSWERS;
 
+/** What the TV said last, so that a helper that the TV has restarted does not log it all over again. */
+export interface TvMemory {
+  readonly answers: Readonly<Record<string, string | undefined>>;
+  readonly inputs: Readonly<Record<string, boolean>>;
+  readonly inputsReadable: boolean | null;
+  readonly power: string;
+  readonly type: string;
+}
+
 interface AppAnswer {
   readonly running: boolean;
   readonly visible: boolean;
@@ -28,6 +37,9 @@ export interface TvFact {
 }
 
 export const inputPort = (key: string | null) => (key ? Number(key.split(":")[1]) : undefined);
+
+const isAnswer = (value: unknown): value is Answer =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(ANSWERS, value);
 
 const answerOf = (status: AppAnswer | null, unavailable: boolean): Answer => {
   if (status) {
@@ -47,6 +59,7 @@ export const createTvLog = (write: (fact: TvFact) => void, now: () => number) =>
   let inputs: Record<string, boolean> = {};
   let inputsReadable: boolean | null = null;
   let power = "";
+  let type = "";
   let answered = 0;
   let missing = 0;
   let totalMs = 0;
@@ -149,6 +162,23 @@ export const createTvLog = (write: (fact: TvFact) => void, now: () => number) =>
         event: "watcher.capability",
         data: { action: "status", reason: state === "unknown" ? state : known },
       });
+    },
+    /** Whether the TV calls itself something else than before. */
+    isNewType(value: string) {
+      const isNew = value !== type;
+      type = value;
+      return isNew;
+    },
+    memory: (): TvMemory => ({ answers: { ...answers }, inputs: { ...inputs }, inputsReadable, power, type }),
+    resume(memory: TvMemory) {
+      Object.keys(memory.answers).forEach((id) => {
+        const answer = memory.answers[id];
+        answers[id] = isAnswer(answer) ? answer : undefined;
+      });
+      inputs = { ...memory.inputs };
+      inputsReadable = memory.inputsReadable;
+      power = power || memory.power;
+      type = type || memory.type;
     },
     /** How the TV has answered since this process started. */
     stats: () => ({

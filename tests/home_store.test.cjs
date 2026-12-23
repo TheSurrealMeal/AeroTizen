@@ -7,6 +7,8 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 const { serviceFactory, serviceSource } = require("./helpers/load_service.cjs");
+const { loadTypeScript } = require("./helpers/load_typescript.cjs");
+const { createPrivateFolder } = loadTypeScript("launcher/src/service/createPrivateFolder.ts");
 const createStore = serviceFactory("home-store", "launcher/src/service/openHomeStore.ts");
 const createMode = serviceFactory("home-mode", "launcher/src/service/createHomeMode.ts");
 test(
@@ -232,4 +234,96 @@ test("a value in the background waits for nothing, the last one counts, and an e
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// A TV that does `answer(number, done, failed)` with each question about the folder.
+function askingTv(answer) {
+  let now = 0;
+  let timer = null;
+  const asked = [];
+  const host = createPrivateFolder(
+    {
+      filesystem: {
+        resolve(name, done, failed) {
+          asked.push(now);
+          answer(asked.length, done, failed);
+        },
+      },
+    },
+    {
+      setTimeout: (callback, delay) => (timer = { at: now + delay, callback }),
+      clearTimeout: () => (timer = null),
+    },
+  );
+  const results = [];
+  return {
+    asked,
+    results,
+    want: (name) =>
+      host.filesystem.resolve(
+        "wgt-private",
+        (directory) => results.push(name + " " + directory),
+        () => results.push(name + " failed"),
+      ),
+    advance(ms) {
+      const end = now + ms;
+      while (timer && timer.at <= end) {
+        const due = timer;
+        now = due.at;
+        timer = null;
+        due.callback();
+      }
+      now = end;
+    },
+  };
+}
+
+test("one answer about the private folder serves everybody, also when the first question leads to nothing", () => {
+  const answers = [];
+  const tv = askingTv((number, done) => number > 1 && answers.push(done));
+  tv.want("mode");
+  tv.want("log");
+  assert.deepEqual(tv.results, []);
+  answers[0]("folder");
+  assert.deepEqual(tv.results, ["mode folder", "log folder"]);
+  tv.want("session");
+  assert.equal(tv.results.at(-1), "session folder");
+  tv.advance(60000);
+  assert.deepEqual(tv.asked, [0, 0, 0]);
+});
+
+test("a TV that does not answer yet is asked about the private folder less and less often, but never given up", () => {
+  let first;
+  const tv = askingTv((number, done) => (first = first || done));
+  tv.want("mode");
+  tv.advance(60000);
+  assert.deepEqual([...new Set(tv.asked)], [0, 2000, 6000, 12000, 20000, 30000, 42000, 56000]);
+  assert.deepEqual(tv.results, []);
+  first("folder"); // a late answer is as good as any
+  assert.deepEqual(tv.results, ["mode folder"]);
+  const { length } = tv.asked;
+  tv.advance(600000);
+  assert.equal(tv.asked.length, length);
+});
+
+test("a TV that keeps refusing the private folder has none, a single refusal does not count", () => {
+  const once = askingTv((number, done, failed) => (number === 1 ? failed() : done("folder")));
+  once.want("mode");
+  assert.deepEqual(once.results, ["mode folder"]);
+  const always = askingTv((number, done, failed) => failed());
+  always.want("mode");
+  assert.deepEqual(always.results, []);
+  always.advance(2000);
+  assert.deepEqual(always.results, ["mode failed"]);
+  const { length } = always.asked;
+  always.advance(60000);
+  assert.equal(always.asked.length, length);
+  const broken = askingTv(() => {
+    throw new Error("no access");
+  });
+  broken.want("mode");
+  broken.advance(2000);
+  assert.deepEqual(broken.results, ["mode failed"]);
+  assert.equal(createPrivateFolder(null, {}), null);
+  assert.equal(createPrivateFolder({ filesystem: {} }, {}), null);
 });

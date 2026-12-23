@@ -13,12 +13,21 @@ const SWITCHED_ON_MS = 30_000;
 const READINESS_REQUEST_TIMEOUT_MS = 750;
 const READINESS_RETRY_DELAY_MS = 200;
 const APPCONTROL_FALLBACK_DELAY_MS = 1_500;
+// Measured on a 2026 U8000H: a helper answers 4 to 5 seconds after the TV was asked to start it.
+const SLOW_APPCONTROL_FALLBACK_DELAY_MS = 7_000;
+// The launcher's other helper takes over within half a second when the TV ends the one that has answered so far.
+const TAKEOVER_PATIENCE_MS = 2_000;
+// A helper that is there but too busy to answer. The TV would only start another one that has to wait for it.
+const BUSY_PATIENCE_MS = 10_000;
 // A Tizen 10 QN80H cold boot needed about 18 seconds before its first HTTP reply.
 const SERVICE_START_TIMEOUT_MS = 30_000;
 // After an update the TV can still run two copies of the old service, one after the other.
 const MAX_REPLACEMENTS = 4;
 const APPCONTROL_FALLBACK_PLATFORM = 9;
-const WRT_FIRST_PLATFORM = 10;
+// From here on, the TV ends services in the background. AppControl starts one that may stay there, and one that the
+// TV starts again by itself, because config.xml has "allow.bgservice". What `wrt:service` starts goes away together
+// with the launcher.
+const BACKGROUND_RULES_PLATFORM = 10;
 const KEEP_ALIVE_INTERVAL_MS = 30_000;
 const HOME_CONTROL_PROTOCOL = 1;
 const INVENTORY_QUERY = PATHS.apps + "?ids=";
@@ -86,9 +95,13 @@ export const createHomeWatcherService = ({
   let homeRequest = 0;
   const requests = new Set<() => void>();
   let requestTimeoutMs = 0;
+  let hasAnswered = false;
+  let appControlFailed = false;
+  let spareRequested = false;
+  let cancelSpare: (() => void) | undefined;
+  const hasBackgroundRules = () => platform.platformVersion() >= BACKGROUND_RULES_PLATFORM;
   const commandTimeout = () => {
-    requestTimeoutMs ||=
-      platform.platformVersion() >= WRT_FIRST_PLATFORM ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    requestTimeoutMs ||= hasBackgroundRules() ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
     return requestTimeoutMs;
   };
   const standbyLag = () => (elapsed ? now() - elapsed() : 0);
@@ -97,7 +110,7 @@ export const createHomeWatcherService = ({
   const request = (
     path: string,
     done: (value: HomeWatcherReply) => void,
-    failed: () => void,
+    failed: (timedOut: boolean) => void,
     timeoutMs = commandTimeout(),
   ) => {
     let active = true;
@@ -118,13 +131,40 @@ export const createHomeWatcherService = ({
     release = platform.request(
       path,
       timeoutMs,
-      (value) => finish(() => done(value)),
-      () => finish(failed),
+      (value) =>
+        finish(() => {
+          hasAnswered = true;
+          done(value);
+          startSpare(value);
+        }),
+      (timedOut) => finish(() => failed(timedOut)),
     );
     if (!active || disposed) {
       release();
     }
     return cancel;
+  };
+
+  // Only when the helper could not get the TV to start the other one. This one goes away with the launcher, but the TV
+  // can start another one beside it that stays.
+  const startSpare = ({ spare }: HomeWatcherReply) => {
+    if (spare !== "failed" || spareRequested || disposed) {
+      return;
+    }
+    spareRequested = true;
+    platform.record("service.launch_requested", { method: START_METHODS.wrt, mode: "hold" });
+    cancelSpare = platform.loadServiceModule(
+      () => {
+        if (!disposed) {
+          platform.startWrtService(
+            "spare",
+            () => {},
+            () => {},
+          );
+        }
+      },
+      () => {},
+    );
   };
 
   // For a helper that the TV does not tell what is on screen or which devices are on.
@@ -158,6 +198,7 @@ export const createHomeWatcherService = ({
     let cancelModule: (() => void) | undefined;
     let platformVersion = 0;
     let appControlSince = 0;
+    let appControlRefused = false;
     let replacements = 0;
     const since = now();
     const attempt: StartupAttempt = {
@@ -198,7 +239,7 @@ export const createHomeWatcherService = ({
         retryTimer = timers.setTimeout(poll, READINESS_RETRY_DELAY_MS);
       }
     };
-    const probe = (path: string, done: (value: HomeWatcherReply) => void, failed: () => void) => {
+    const probe = (path: string, done: (value: HomeWatcherReply) => void, failed: (timedOut: boolean) => void) => {
       let settled = false;
       const cancel = request(
         path,
@@ -206,9 +247,9 @@ export const createHomeWatcherService = ({
           settled = true;
           done(value);
         },
-        () => {
+        (timedOut) => {
           settled = true;
-          failed();
+          failed(timedOut);
         },
         READINESS_REQUEST_TIMEOUT_MS,
       );
@@ -246,6 +287,7 @@ export const createHomeWatcherService = ({
     const rejected = () => {
       if (active()) {
         reason = "service_start_rejected";
+        appControlRefused = method === START_METHODS.appControl;
       }
     };
     const startWrt = () => {
@@ -255,7 +297,7 @@ export const createHomeWatcherService = ({
       const cancel = platform.loadServiceModule(
         () => {
           if (active()) {
-            platform.startWrtService(accepted(START_METHODS.wrt), rejected);
+            platform.startWrtService("main", accepted(START_METHODS.wrt), rejected);
             // A launch acknowledgement is not readiness; the service may already run.
             poll();
           }
@@ -270,7 +312,7 @@ export const createHomeWatcherService = ({
     const launch = () => {
       launched = true;
       platformVersion = platform.platformVersion();
-      if (platformVersion >= WRT_FIRST_PLATFORM) {
+      if (appControlFailed) {
         startWrt();
         return;
       }
@@ -280,17 +322,32 @@ export const createHomeWatcherService = ({
       platform.startAppControl(accepted(START_METHODS.appControl), rejected);
       poll();
     };
-    const unavailable = () => {
+    const patience = (timedOut: boolean) => {
+      if (!hasBackgroundRules()) {
+        return 0;
+      }
+      if (timedOut) {
+        return BUSY_PATIENCE_MS;
+      }
+      return hasAnswered ? TAKEOVER_PATIENCE_MS : 0;
+    };
+    const appControlIsOver = () => {
+      if (platformVersion < APPCONTROL_FALLBACK_PLATFORM || method !== START_METHODS.appControl) {
+        return false;
+      }
+      const waited = now() - appControlSince;
+      return platformVersion < BACKGROUND_RULES_PLATFORM
+        ? waited >= APPCONTROL_FALLBACK_DELAY_MS
+        : appControlRefused || waited >= SLOW_APPCONTROL_FALLBACK_DELAY_MS;
+    };
+    const unavailable = (timedOut: boolean) => {
       if (!active()) {
         return;
       }
-      if (!launched) {
+      if (!launched && now() - since >= patience(timedOut)) {
         launch();
-      } else if (
-        platformVersion >= APPCONTROL_FALLBACK_PLATFORM &&
-        method === START_METHODS.appControl &&
-        now() - appControlSince >= APPCONTROL_FALLBACK_DELAY_MS
-      ) {
+      } else if (launched && appControlIsOver()) {
+        appControlFailed = platformVersion >= BACKGROUND_RULES_PLATFORM;
         startWrt();
       } else {
         retry();
@@ -319,7 +376,7 @@ export const createHomeWatcherService = ({
             return;
           }
           if (!readyFor(value, appId)) {
-            unavailable();
+            unavailable(false);
             return;
           }
           if (isLeftOver(value)) {
@@ -550,6 +607,7 @@ export const createHomeWatcherService = ({
       homeRequest++;
       starting?.cancel();
       starting = undefined;
+      cancelSpare?.();
       timers.clearTimeout(keepAliveTimer);
       [...requests].forEach((cancel) => cancel());
       requests.clear();

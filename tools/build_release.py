@@ -98,6 +98,7 @@ def build_launcher(root, output, tag=None):
         "service/artmode.js",
         "service/home-mode.js",
         "service/home-store.js",
+        "service/spare.js",
     ):
         if launcher / name not in files:
             raise ValueError(f"Launcher is missing required runtime file {name}")

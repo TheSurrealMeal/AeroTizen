@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.7.107 (2026-12-23)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Behind an app that had been open for more than an hour, the TV had ended both the launcher and its service. Nothing brought the launcher back then, not Home and not the power button.
+
+
+### Features
+
+* **service:** add a second service that runs the same code and waits. When the TV ends one of the two, the other one takes over within a second and has the TV start the first one again. The TV looks at its background services every ten minutes, so the two never start within three minutes of each other
+* **settings:** the TV check page says whether the second service is ready
+
+
+### Bug Fixes
+
+* **launcher:** on Tizen 10, start the service in the way that lets it stay in the background. The other way also starts a copy that the TV ends as soon as an app opens, and is only used when the TV does not do the first one
+* **launcher:** wait for the second service to take over before asking the TV for a new one, and do not ask for one while the service is only too busy to answer. This also opens an app about three seconds sooner when the TV has just ended the service
+* **service:** a copy that waits takes over after half a second instead of three
+* **service:** keep the log of a service that the TV starts by itself. Its first question about its folder leads to nothing there, so it asks twice at once, and again until the TV answers
+* **service:** keep the last 200 events of the service, no matter how much the launcher page logs
+* **service:** log how long no service was running, and do not log everything the TV says again each time the TV restarts the service
+
 ## 3.7.106 (2026-12-23)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Adds the 29 changes that the original made after 3.7.0, up to [d59ff50](https://github.com/helalaou/AeroTizen/commit/d59ff5067096b98b3513c51a91eb8d989cbcc3a6).

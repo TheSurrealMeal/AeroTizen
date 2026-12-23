@@ -1,6 +1,8 @@
 import type { ClientRequest, IncomingMessage, Server, ServerResponse } from "http";
 
 import type { DiagnosticHealth, DiagnosticRecord, DiagnosticStorage } from "../contracts/diagnostics";
+import type { HelperRole } from "../contracts/homeWatcher";
+import { HOME_WATCHER_PATHS, SERVICE_OPERATION } from "../contracts/homeWatcher";
 import type { TvCheckEntry, TvCheckReply } from "../contracts/tvCheck";
 import { TV_CHECK_SCHEMA_VERSION } from "../contracts/tvCheck";
 import type contextFactory from "../diagnostics/context";
@@ -9,6 +11,8 @@ import type storageFactory from "../diagnostics/storage";
 
 import type artFactory from "./createArtMode";
 import type { ArtModeStatus } from "./createArtMode";
+import type { CompanionNews } from "./createCompanion";
+import { createCompanion, HELLO_INTERVAL_MS, isHelperRole } from "./createCompanion";
 import type modeFactory from "./createHomeMode";
 import { createHomeSignal, SAMSUNG_HOME_IDS } from "./createHomeSignal";
 import type { InputMonitorHost } from "./createInputMonitor";
@@ -16,6 +20,9 @@ import { createInputMonitor, readInputReport } from "./createInputMonitor";
 import type ipControlFactory from "./createIpControl";
 import type { IpControlServiceHost } from "./createIpControl";
 import { createLauncherView } from "./createLauncherView";
+import type { LifeGap } from "./createLifeSign";
+import { createLifeSign, LIFE_SIGN_FILENAME, MAX_LIFE_SIGN_CHARACTERS } from "./createLifeSign";
+import { createPrivateFolder } from "./createPrivateFolder";
 import { createTvLog, inputPort } from "./createTvLog";
 import { createUpdateCheck } from "./createUpdateCheck";
 import type { WatchedInput } from "./createWatcherSession";
@@ -133,7 +140,9 @@ declare const tizen: DiagnosticsStorageHost &
     readonly application: {
       getCurrentApplication?(): { exit(): void };
       launch(id: string, ready: () => void, failed: (error?: { message?: string } | null) => void): void;
+      launchAppControl?(control: unknown, id: string, ready: () => void, failed: (error?: unknown) => void): void;
     };
+    readonly ApplicationControl?: new (operation: string) => unknown;
   };
 declare const __dirname: string;
 declare const require: {
@@ -294,16 +303,18 @@ const INPUT_BACK_MS = 15000; // switching a console off and on again takes longe
 const REPEATED_COVER_MS = 30000;
 const REPEATED_COVERS = 2;
 const REPEATED_COVERS_CONSOLE = 1;
-const LISTEN_RETRY_MS = 3000;
+const LISTEN_RETRY_MS = 500; // a helper that waits takes over at once, because the launcher may be about to open an app
 const RETIRE_DELAY_MS = 100; // the reply goes out first
 const RETIRE_LIMIT_MS = 1500;
 const SESSION_WAIT_MS = 5000;
 const SESSION_SAVE_DELAY_MS = 100;
 const MILLISECONDS_PER_SECOND = 1000;
+const NANOSECONDS_PER_MILLISECOND = 1000000;
 const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
 const BOOT_ID = /^[a-f0-9-]{36}$/;
 const PLATFORM_VERSION_KEY = "http://tizen.org/feature/platform.version";
 const STORE_VISIBILITY_PLATFORM = 10; // from Tizen 10 on, the local API knows store apps only by their store ID
+const BACKGROUND_RULES_PLATFORM = 10; // from here on, the TV ends services in the background
 const STORE_ID = /^\d{8,}$/;
 const HDMI_INPUT = /^HDMI:\d{1,3}$/;
 const LIVE_TV_INPUT = "TV";
@@ -388,6 +399,13 @@ let bootFallback: ServiceTimer | undefined;
 let bootTimer: ServiceTimer | undefined;
 let listenRetry: ServiceTimer | undefined;
 let duplicate = false;
+// The launcher has two services that run this same code. This says which one this process is.
+let role: HelperRole = "main";
+const HELPER_NAMES: Readonly<Record<HelperRole, string>> = { main: "main helper", spare: "spare helper" };
+let companion: ReturnType<typeof createCompanion> | null = null;
+let helloAt: number | null = null;
+let lifeSign: ReturnType<typeof createLifeSign> | null = null;
+let settleLifeSign: (() => void) | undefined;
 let session: ReturnType<typeof createWatcherSession> | null = null;
 let settleSession: (() => void) | undefined;
 let sessionReady = false;
@@ -476,6 +494,8 @@ const state: WatcherState = {
 const createHomeMode = require("./home-mode");
 let homeMode = createHomeMode(null, updateMode, true);
 let modeLoaded = false;
+// The log only says when the mode is not the usual one, because the TV restarts this service all the time.
+let loggedMode = "watcher";
 // The TV can start this service twice. Only the instance that owns WATCHER_PORT gets the
 // launcher's inventory and watch requests, so no other instance may reclaim Home.
 let ownsPort = false;
@@ -510,21 +530,19 @@ const tvLog = createTvLog(
   },
 );
 const tizenHost = typeof tizen !== "undefined" ? tizen : null;
-const inputs = createInputMonitor(
-  tizenHost,
-  {
-    now: function () {
-      return Date.now();
-    },
-    setTimeout: function (callback, delay) {
-      return setTimeout(callback, delay);
-    },
-    clearTimeout: function (timer) {
-      clearTimeout(timer);
-    },
+const clock = {
+  now: function () {
+    return Date.now();
   },
-  tvLog.inputs,
-);
+  setTimeout: function (callback: () => void, delay: number) {
+    return setTimeout(callback, delay);
+  },
+  clearTimeout: function (timer: ServiceTimer) {
+    clearTimeout(timer);
+  },
+};
+const inputs = createInputMonitor(tizenHost, clock, tvLog.inputs);
+const storageHost = createPrivateFolder(tizenHost, clock);
 const homeSignal = createHomeSignal(appStatus, function () {
   return Date.now();
 });
@@ -573,6 +591,19 @@ function suspendedSeconds() {
     return null;
   }
 }
+// Unlike the time of day, this stands still in standby.
+function monotonicMs() {
+  try {
+    const [seconds, nanoseconds] = process.hrtime();
+    return seconds * MILLISECONDS_PER_SECOND + nanoseconds / NANOSECONDS_PER_MILLISECOND;
+  } catch (e) {
+    return Date.now();
+  }
+}
+const loadedAt = monotonicMs();
+function runningMs() {
+  return monotonicMs() - loadedAt;
+}
 function platformVersion() {
   if (platform === undefined) {
     try {
@@ -600,6 +631,7 @@ function flushSession() {
       }),
       inputsOn: inputs.memory(),
       launcher: launcherView.memory(),
+      tv: tvLog.memory(),
     });
   }
 }
@@ -614,26 +646,40 @@ function skipBootLaunch() {
   clearTimeout(bootFallback);
   clearTimeout(bootTimer);
 }
-// What happened before a restart belongs in the same list. A copy that takes over reads back its own lines too.
+function byTime(a: TvCheckEntry, b: TvCheckEntry) {
+  return a.at - b.at;
+}
+function isRestart(entry: TvCheckEntry | undefined) {
+  return !!entry && (entry.kind === "start" || entry.kind === "restored");
+}
+// What happened before a restart belongs in the same list. A copy that takes over reads back its own lines too. Of many
+// restarts in a row, the first and the last say enough. The TV has one every few minutes behind an app.
 function restoreHistory(saved: readonly TvCheckEntry[]) {
   const recent = state.guard.history.filter(function (entry) {
     return !saved.some(function (known) {
       return known.at === entry.at && known.kind === entry.kind && known.detail === entry.detail;
     });
   });
-  state.guard.history = saved.concat(recent).slice(-GUARD_HISTORY_LIMIT);
+  state.guard.history = saved
+    .concat(recent)
+    .sort(byTime)
+    .filter(function (entry, index, all) {
+      return !isRestart(all[index - 1]) || !isRestart(entry) || !isRestart(all[index + 1]);
+    })
+    .slice(-GUARD_HISTORY_LIMIT);
 }
 function inputEvent(name: string, key: string | null, reason?: string): ReportedEvent {
   return { name: name, data: { action: "hdmi", line: inputPort(key), reason: reason } };
 }
 function recordRestored() {
   const input = state.input;
+  const carriedOn = HELPER_NAMES[role] + " carried on with ";
   if (input) {
-    record("restored", "carried on with " + (input.key || "an input"), inputEvent("service.ready", input.key));
+    record("restored", carriedOn + (input.key || "an input"), inputEvent("service.ready", input.key));
   } else if (state.leaving) {
-    record("restored", "carried on with Samsung Home", { name: "service.ready", data: { action: "leave" } });
+    record("restored", carriedOn + "Samsung Home", { name: "service.ready", data: { action: "leave" } });
   } else {
-    record("restored", "carried on with " + (state.watched || SELF), {
+    record("restored", carriedOn + (state.watched || SELF), {
       name: "service.ready",
       data: { action: state.watched ? "watch" : "home", app_id: state.watched || SELF },
     });
@@ -651,6 +697,9 @@ function restoreSession() {
     return;
   }
   restoreHistory(saved.history);
+  if (saved.current && !saved.slept) {
+    tvLog.resume(saved.tv);
+  }
   if (!state.apps.length) {
     state.apps = saved.apps.slice();
   }
@@ -2065,6 +2114,10 @@ function tick() {
   if (!watcherEnabled()) {
     return;
   }
+  lifeSign?.beat();
+  if (platformVersion() >= BACKGROUND_RULES_PLATFORM && !state.standby && !isWaking()) {
+    companion?.look();
+  }
   watchInput();
   if (state.leaving || busy || pending || restoring || !sessionReady) {
     return;
@@ -2436,7 +2489,9 @@ function discoverCapability() {
     // Missing optional flags on a valid TV keep the non-Frame path.
     const capability = tvCapability(info);
     state.guard.capability = capability;
-    record("capability", capability);
+    if (tvLog.isNewType(capability)) {
+      record("capability", capability);
+    }
     if (capability === "frame") {
       stopWaking();
       art.start();
@@ -2451,7 +2506,11 @@ function discoverCapability() {
   });
 }
 function updateMode() {
-  diagnostics.record("service.mode", { mode: homeMode.read().mode });
+  const mode = homeMode.read().mode;
+  if (mode !== loggedMode) {
+    loggedMode = mode;
+    diagnostics.record("service.mode", { mode: mode });
+  }
   invalidate("Home routing mode changed");
   resetTracking();
   scanNumber += 1;
@@ -2599,6 +2658,113 @@ function diagnosticRequest(req: IncomingMessage, res: ServerResponse, pathname: 
     }
   });
 }
+const COMPANION_NEWS: Readonly<Record<CompanionNews, { event: string; text: (name: string) => string }>> = {
+  accepted: { event: "service.launch_accepted", text: (name) => "the TV starts the " + name },
+  asked: { event: "service.launch_requested", text: (name) => "asked the TV for the " + name },
+  gone: { event: "service.unavailable", text: (name) => "the " + name + " is gone" },
+  ready: { event: "service.ready", text: (name) => "the " + name + " is there" },
+  refused: { event: "service.start_failed", text: (name) => "the TV did not start the " + name },
+};
+function startService(id: string, accepted: () => void, failed: (error?: unknown) => void) {
+  try {
+    const control = tizen.ApplicationControl && new tizen.ApplicationControl(SERVICE_OPERATION);
+    if (!control || !tizen.application.launchAppControl) {
+      failed();
+      return;
+    }
+    tizen.application.launchAppControl(control, id, accepted, failed);
+  } catch (e) {
+    failed(e);
+  }
+}
+function followCompanion() {
+  return createCompanion({
+    age: runningMs,
+    role: role,
+    start: startService,
+    tell(news, other, count, error) {
+      const { event, text } = COMPANION_NEWS[news];
+      const cause = object(error)?.name;
+      record("companion", text(HELPER_NAMES[other]) + (typeof cause === "string" ? " (" + cause + ")" : ""), {
+        name: event,
+        data: { mode: other === "spare" ? "hold" : "watcher", code: count, error: cause },
+      });
+    },
+  });
+}
+// The helper that has the port can then tell whether another one is ready to take over.
+function sayHello() {
+  helloAt = runningMs();
+  try {
+    const path = HOME_WATCHER_PATHS.companion + "?role=" + role + "&ms=" + Math.round(helloAt);
+    const options = {
+      host: LOOPBACK_HOST,
+      port: WATCHER_PORT,
+      path: path,
+      agent: false,
+      headers: { Connection: "close" },
+    };
+    http
+      .get(options, function (res) {
+        res.on("data", function () {});
+      })
+      .on("error", function () {});
+  } catch (e) {
+    /* the next one follows soon */
+  }
+}
+// Only the helper that has the port writes the log.
+function openLog() {
+  try {
+    require("./diagnostics-store")(storageHost, function (storage) {
+      if (storage && !stopped) {
+        diagnostics.attach(storage);
+      }
+    });
+  } catch (e) {
+    /* optional log storage */
+  }
+}
+// The log only tells what a helper has seen. This tells when there was none.
+function recordGap(gap: LifeGap | null) {
+  if (!gap) {
+    return;
+  }
+  const seconds = Math.round(gap.awakeMs / MILLISECONDS_PER_SECOND);
+  diagnostics.record("service.exit", {
+    status: gap.stopped ? "confirmed" : "unconfirmed",
+    code: seconds,
+    duration_ms: Date.now() - gap.at,
+  });
+  state.guard.history.push({
+    at: gap.at,
+    kind: "gap",
+    detail:
+      "no helper from here on, for " +
+      Math.round(seconds / SECONDS_PER_MINUTE) +
+      " min with the TV on" +
+      (gap.stopped ? ". The TV had stopped it" : ""),
+  });
+  state.guard.history.sort(byTime);
+}
+function openLifeSign() {
+  require("./home-store")(
+    storageHost,
+    function (storage) {
+      if (stopped) {
+        return;
+      }
+      settleLifeSign = function () {
+        storage?.settle?.();
+      };
+      lifeSign = createLifeSign(storage, { awakeMs: monotonicMs, bootId: bootId, now: Date.now });
+      recordGap(lifeSign.gap());
+    },
+    LIFE_SIGN_FILENAME,
+    MAX_LIFE_SIGN_CHARACTERS,
+    true,
+  );
+}
 // Ends this process, because another version of it is installed by now.
 function retire() {
   if (retiring) {
@@ -2628,6 +2794,7 @@ function checkReply(): TvCheckReply {
     schema_version: TV_CHECK_SCHEMA_VERSION,
     answers: tvLog.stats(),
     checking_s: Math.round((state.heartbeats * WATCHER_POLL_INTERVAL_MS) / MILLISECONDS_PER_SECOND),
+    companion: (platformVersion() >= BACKGROUND_RULES_PLATFORM && companion?.state()) || null,
     history: state.guard.history,
     inputs: inputs.readings(),
     inputs_readable: inputs.isReadable(),
@@ -2650,7 +2817,7 @@ function openSession() {
   // Storage that never answers must not keep the launcher away after a power-on.
   sessionDeadline = setTimeout(ready, SESSION_WAIT_MS);
   require("./home-store")(
-    tizenHost,
+    storageHost,
     function (storage) {
       if (sessionReady || stopped) {
         return;
@@ -2681,10 +2848,14 @@ export const onStart = () => {
   freshUntil = Date.now() + FRESH_SCREEN_MS;
   clockWasCorrected();
   const uptime = uptimeSeconds();
-  diagnostics.record("service.start", { code: uptime === null ? undefined : Math.round(uptime) });
+  diagnostics.record("service.start", {
+    code: uptime === null ? undefined : Math.round(uptime),
+    mode: role === "spare" ? "hold" : "watcher",
+  });
   note(
     "start",
-    "helper started" +
+    HELPER_NAMES[role] +
+      " started" +
       (uptime === null ? "" : ", TV on for " + Math.round((uptime / SECONDS_PER_MINUTE) * 10) / 10 + " min"),
   );
   try {
@@ -2700,21 +2871,21 @@ export const onStart = () => {
   setTimeout(function () {
     diagnosticContext.start();
   }, 0);
-  try {
-    require("./diagnostics-store")(typeof tizen !== "undefined" ? tizen : null, function (storage) {
-      if (storage) {
-        diagnostics.attach(storage);
-      }
-    });
-  } catch (e) {
-    /* optional log storage */
-  }
+  companion = followCompanion();
   server = http.createServer(function (req, res) {
     const url = require("url").parse(req.url || "", true);
     const query = url.query;
     const pathname = url.pathname || "";
     if (pathname === DIAGNOSTIC_PATHS.logs || pathname === DIAGNOSTIC_PATHS.events) {
       diagnosticRequest(req, res, pathname);
+      return;
+    }
+    if (pathname === HOME_WATCHER_PATHS.companion) {
+      if (isHelperRole(query.role)) {
+        companion?.hear(query.role, Number(query.ms) || 0);
+      }
+      res.writeHead(HTTP_STATUS.ok, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end("{}");
       return;
     }
     if (["/home", "/leave", "/watch"].indexOf(pathname) >= 0) {
@@ -2830,6 +3001,7 @@ export const onStart = () => {
       consoleDelayMs: consoleDelayMs,
       consoleOn: inputs.consoleOn(),
       retiring: retiring,
+      spare: companion?.state(),
       version: update.running,
     });
     res.writeHead(HTTP_STATUS.ok, {
@@ -2841,21 +3013,28 @@ export const onStart = () => {
     saveSession();
   });
   const listen = function () {
-    if (duplicate && update.isReplaced()) {
-      retire(); // this copy would take over from a newer one, or from another old one
-    } else if (server && !server.listening) {
+    if (server && !server.listening) {
       server.listen(WATCHER_PORT, LOOPBACK_HOST);
     }
   };
   server.on("listening", function () {
+    if (duplicate && update.isReplaced()) {
+      retire(); // the next copy is a newer one, or another old one that does the same
+      return;
+    }
     ownsPort = true;
+    openLog();
+    companion?.begin();
     updateMode();
     beginSession();
   });
   server.on("error", function (e?: { code?: string } | null) {
     if (e && e.code === "EADDRINUSE" && !duplicate) {
       duplicate = true;
-      diagnostics.record("service.duplicate");
+      // Where the TV ends services, there are always two on purpose.
+      if (platformVersion() < BACKGROUND_RULES_PLATFORM) {
+        diagnostics.record("service.duplicate");
+      }
     }
     if (server?.listening) {
       return;
@@ -2864,14 +3043,22 @@ export const onStart = () => {
       ownsPort = false;
       updateMode();
     }
-    // The TV can stop the copy that owns the port. This one then takes over.
     clearTimeout(listenRetry);
-    if (!stopped) {
-      listenRetry = setTimeout(listen, LISTEN_RETRY_MS);
+    if (stopped || retiring) {
+      return;
     }
+    if (helloAt === null || runningMs() - helloAt >= HELLO_INTERVAL_MS) {
+      if (update.isReplaced()) {
+        retire();
+        return;
+      }
+      sayHello();
+    }
+    // The TV can stop the copy that owns the port. This one then takes over.
+    listenRetry = setTimeout(listen, LISTEN_RETRY_MS);
   });
   listen();
-  require("./home-store")(typeof tizen !== "undefined" ? tizen : null, function (storage, failed) {
+  require("./home-store")(storageHost, function (storage, failed) {
     if (stopped) {
       return;
     }
@@ -2884,17 +3071,28 @@ export const onStart = () => {
       state.input = input;
       state.watched = watched;
     }
+    if (platformVersion() >= BACKGROUND_RULES_PLATFORM) {
+      openLifeSign();
+    }
     openSession();
   });
+};
+/** Makes this process the spare helper. Its own entry file calls this before the TV starts it. */
+export const runAsSpare = () => {
+  role = "spare";
 };
 export const onRequest = () => {};
 export const onExit = () => {
   disposeIpControl?.();
   diagnostics.record("service.exit");
   diagnostics.flushStorage();
-  note("stop", "helper was stopped by the TV");
+  note("stop", HELPER_NAMES[role] + " was stopped by the TV");
   flushSession();
   settleSession?.();
+  if (watcherEnabled()) {
+    lifeSign?.stop();
+    settleLifeSign?.();
+  }
   stopped = true;
   clearTimeout(listenRetry);
   clearTimeout(sessionDeadline);

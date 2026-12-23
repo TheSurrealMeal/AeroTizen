@@ -11,6 +11,7 @@ const reply = (changes = {}) => ({
   schema_version: 1,
   answers: { answered: 812, average_ms: 41, missing: 3, slowest_ms: 930 },
   checking_s: 725,
+  companion: "ready",
   history: [
     { at: at("20:15:01"), kind: "open", detail: "opened " + NETFLIX },
     { at: at("20:15:02"), kind: "tv", detail: "DclHome001.Home is running, not on screen" },
@@ -34,7 +35,7 @@ const facts = (value) =>
 test("the TV check names apps and inputs and puts the newest line first", () => {
   assert.deepEqual(facts(reply()), {
     Version: "1.2.3 on Tizen 10",
-    Helper: "watching for 12 min, TV on for 2 h 14 min",
+    Helper: "watching for 12 min, a second one is ready, TV on for 2 h 14 min",
     TV: "812 answers, 41 ms on average, slowest 930 ms, 3 missing",
     HDMI: "HDMI 1 PlayStation 5: on",
     "Samsung Home": "csfs reported, mainhub not reported",
@@ -48,7 +49,8 @@ test("the TV check names apps and inputs and puts the newest line first", () => 
 });
 
 test("the TV check says what the TV keeps from the helper", () => {
-  const value = facts(reply({ checking_s: 40, inputs: null, inputs_readable: false, mode: "blocked", uptime_s: null }));
+  const unknown = { companion: null, inputs: null, inputs_readable: false, uptime_s: null };
+  const value = facts(reply({ checking_s: 40, mode: "blocked", ...unknown }));
   assert.equal(value.HDMI, "nothing listed (the helper cannot read the inputs itself)");
   assert.equal(value.Helper, "not watching (blocked)");
 });

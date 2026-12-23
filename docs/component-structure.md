@@ -284,12 +284,16 @@ clears readiness timers and removes its visibility listener.
 version reads, AppControl service startup, the on-demand `wrt:service` module and
 the original Samsung Home escape. Service requests retain their 1500 ms timeout;
 readiness and inventory probes retain 750 ms, a 200 ms retry delay and the 30-second
-startup deadline. Tizen 9 keeps AppControl first with the existing delayed fallback;
-Tizen 10 starts with `wrt:service`. HTTP protocol, app-ID and Home mode checks establish
+startup deadline. Tizen 9 keeps AppControl first with the existing delayed fallback.
+Tizen 10 does the same with a longer delay, because what `wrt:service` starts goes away
+with the launcher page. HTTP protocol, app-ID and Home mode checks establish
 readiness, and inventory is restored before a recovered handoff resumes. No view starts polling.
 The background runtime builds from `launcher/src/service/` into ES5 CommonJS in
 `dist/launcher/service/`. Its `index.ts` retains the Tizen `onStart`, `onRequest`
-and `onExit` exports. `createArtMode` owns the lazy loopback WebSocket transport,
+and `onExit` exports. `spare.ts` is the entry of a second service that runs the same code
+and waits for the port. `createCompanion` lets the two look after each other, and
+`createPrivateFolder` asks the TV once for the folder of everything that they save.
+`createArtMode` owns the lazy loopback WebSocket transport,
 correlated status queries, bounded buffers and cancellation. `createHomeMode`
 owns routing receipts and transitions; `openHomeStore` keeps atomic rename and
 file/directory fsync before acknowledging a handoff. Node types are confined to

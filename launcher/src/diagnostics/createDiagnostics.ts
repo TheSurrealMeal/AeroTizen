@@ -12,8 +12,10 @@ import { createDiagnosticsPrivacy } from "./createDiagnosticsPrivacy";
 
 declare const process: { hrtime?: () => [number, number] } | undefined;
 
-export const DIAGNOSTIC_RECORD_LIMIT = 200;
-const MAX_CHARACTERS = 60000;
+// For each source. The background service also keeps what the launcher page sends, and neither pushes out the other.
+const RECORD_LIMIT = 200;
+const MAX_CHARACTERS = 42000; // both together stay below the 256 KB that the CLI accepts, in any script
+const MAX_BATCH_RECORDS = 2 * RECORD_LIMIT;
 const SAVE_DELAY_MS = 500;
 const MAX_PENDING_ERRORS = 16;
 const MILLISECONDS_PER_SECOND = 1000;
@@ -37,6 +39,10 @@ const monotonicClock = () => {
   }
   return Date.now;
 };
+const nothingUsed = (): Record<DiagnosticSource, { characters: number; count: number }> => ({
+  service: { characters: 0, count: 0 },
+  ui: { characters: 0, count: 0 },
+});
 const recordObject = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
 
@@ -47,7 +53,7 @@ export const createDiagnostics = (source: DiagnosticSource, options: DiagnosticO
   const origin = mono();
   const session = privacy.session;
   let records: DiagnosticRecord[] = [];
-  let total = 0;
+  let used = nothingUsed();
   let store: DiagnosticStorage | null = null;
   let serial = 0;
   let discarded = 0;
@@ -107,8 +113,21 @@ export const createDiagnostics = (source: DiagnosticSource, options: DiagnosticO
       done(error);
     }
   }
+  const keep = (entry: DiagnosticRecord) => {
+    const room = used[entry.source];
+    records.push(entry);
+    room.count += 1;
+    room.characters += JSON.stringify(entry).length;
+    while (room.count > RECORD_LIMIT || room.characters > MAX_CHARACTERS) {
+      const oldest = records.findIndex(({ source: from }) => from === entry.source);
+      room.count -= 1;
+      room.characters -= JSON.stringify(records[oldest]).length;
+      records.splice(oldest, 1);
+      discarded += 1;
+    }
+  };
   const ingest = (incoming: unknown) => {
-    if (!Array.isArray(incoming) || incoming.length > DIAGNOSTIC_RECORD_LIMIT) {
+    if (!Array.isArray(incoming) || incoming.length > MAX_BATCH_RECORDS) {
       return false;
     }
     let changed = false;
@@ -156,13 +175,8 @@ export const createDiagnostics = (source: DiagnosticSource, options: DiagnosticO
       if (typeof item.elapsed_ms === "number" && isFinite(item.elapsed_ms) && item.elapsed_ms >= 0) {
         entry.elapsed_ms = item.elapsed_ms;
       }
-      records.push(entry);
-      total += JSON.stringify(entry).length;
+      keep(entry);
       changed = true;
-      while (records.length > DIAGNOSTIC_RECORD_LIMIT || total > MAX_CHARACTERS) {
-        total -= JSON.stringify(records.shift()).length;
-        discarded += 1;
-      }
     }
     if (changed) {
       revision += 1;
@@ -266,15 +280,16 @@ export const createDiagnostics = (source: DiagnosticSource, options: DiagnosticO
         try {
           const previous: unknown = value ? JSON.parse(value) : [];
           records = [];
-          total = 0;
+          used = nothingUsed();
           if (!ingest(previous)) {
             invalid += 1;
           }
           ingest(recent);
         } catch {
           invalid += 1;
-          records = recent;
-          total = records.reduce((sum, item) => sum + JSON.stringify(item).length, 0);
+          records = [];
+          used = nothingUsed();
+          recent.forEach(keep);
         }
         loading = false;
         storageState = "ready";

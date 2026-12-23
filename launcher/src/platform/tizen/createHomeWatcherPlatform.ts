@@ -1,11 +1,11 @@
 import type { HomeWatcherPlatform, HomeWatcherReply } from "../../contracts/homeWatcher";
+import { HELPER_IDS, SERVICE_OPERATION } from "../../contracts/homeWatcher";
 import type { Translate } from "../../shared/i18n/createTranslations";
 
 import { SAMSUNG_HOME_APP_ID } from "./nativeApplicationIds";
 
 const HTTP_OK = 200;
 const PLATFORM_VERSION_CAPABILITY = "http://tizen.org/feature/platform.version";
-const SERVICE_OPERATION = "http://tizen.org/appcontrol/operation/service";
 const SERVICE_MODULE_EVENT = "aero-wrt-service";
 // Keep the TV-only module outside the browser bundle and load it only on demand.
 const SERVICE_MODULE_SOURCE =
@@ -109,17 +109,18 @@ export const createHomeWatcherPlatform = (host: HomeWatcherHost): HomeWatcherPla
     request(path, timeoutMs, done, failed) {
       let settled = false;
       let xhr: WatcherRequest | undefined;
-      const fail = () => {
+      const fail = (timedOut: boolean) => {
         if (!settled) {
           settled = true;
-          failed();
+          failed(timedOut);
         }
       };
       try {
         xhr = new host.XMLHttpRequest();
         xhr.open("GET", config.SERVICE_URL + path);
         xhr.timeout = timeoutMs;
-        xhr.onerror = xhr.ontimeout = fail;
+        xhr.onerror = () => fail(false);
+        xhr.ontimeout = () => fail(true);
         xhr.onload = () => {
           if (settled || !xhr) {
             return;
@@ -128,11 +129,11 @@ export const createHomeWatcherPlatform = (host: HomeWatcherHost): HomeWatcherPla
           try {
             value = JSON.parse(xhr.responseText);
           } catch {
-            fail();
+            fail(false);
             return;
           }
           if (xhr.status !== HTTP_OK || !value || typeof value !== "object") {
-            fail();
+            fail(false);
             return;
           }
           settled = true;
@@ -140,7 +141,7 @@ export const createHomeWatcherPlatform = (host: HomeWatcherHost): HomeWatcherPla
         };
         xhr.send();
       } catch {
-        fail();
+        fail(false);
       }
       return () => {
         if (!settled) {
@@ -169,13 +170,13 @@ export const createHomeWatcherPlatform = (host: HomeWatcherHost): HomeWatcherPla
         failed();
       }
     },
-    startWrtService(accepted, failed) {
+    startWrtService(role, accepted, failed) {
       try {
         if (!Service) {
           failed();
           return;
         }
-        const result = new Service(config.SERVICE_ID).start();
+        const result = new Service(role === "spare" ? HELPER_IDS.spare : config.SERVICE_ID).start();
         if (result && typeof result.then === "function") {
           result.then(accepted, failed);
         }

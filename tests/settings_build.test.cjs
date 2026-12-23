@@ -127,6 +127,7 @@ test("compilation preserves runtime scripts, CSS, service and app identity", () 
     "home-store.js",
     "index.js",
     "ip-control.js",
+    "spare.js",
   ]);
   for (const file of readdirSync(path.join(output, "service"))) {
     parse(read(output, "service/" + file), { ecmaVersion: 5, sourceType: "script" });
@@ -271,8 +272,23 @@ test("the generated service keeps Tizen lifecycle exports and optional diagnosti
     },
   });
   const api = module.exports;
-  assert.deepEqual(Object.keys(api).sort(), ["onExit", "onRequest", "onStart"]);
+  assert.deepEqual(Object.keys(api).sort(), ["onExit", "onRequest", "onStart", "runAsSpare"]);
   assert.equal(requests.length, 0);
+  // The second service has an entry file of its own, which runs the same code under another name.
+  const spare = { exports: {} };
+  const started = [];
+  const helper = { ...api, runAsSpare: () => started.push("spare") };
+  vm.runInNewContext(read(output, "service/spare.js"), {
+    module: spare,
+    exports: spare.exports,
+    require: (name) => (name === "./index" ? helper : assert.fail(name)),
+  });
+  assert.deepEqual(started, ["spare"]);
+  assert.equal(spare.exports.onStart, api.onStart);
+  assert.equal(spare.exports.onExit, api.onExit);
+  for (const [, script] of read(output, "config.xml").matchAll(/<tizen:content src="([^"]+)"/g)) {
+    assert.ok(existsSync(path.join(output, script)), script);
+  }
   api.onStart();
   api.onStart();
   api.onRequest();

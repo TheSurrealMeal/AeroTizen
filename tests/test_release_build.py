@@ -44,6 +44,7 @@ def launcher(tmp_path):
         "service/artmode.js",
         "service/home-mode.js",
         "service/home-store.js",
+        "service/spare.js",
     ):
         (app / filename).write_bytes(f"contents: {filename}".encode())
     (app / "release.json").write_text('{"min_cli_version": "2.2.0"}')
@@ -96,6 +97,7 @@ def test_launcher_is_unsigned_deterministic_and_has_verified_manifest(launcher, 
             "service/home-mode.js",
             "service/home-store.js",
             "service/index.js",
+            "service/spare.js",
         ]
         for name in archive.namelist():
             assert archive.read(name) == (launcher / "dist/launcher" / name).read_bytes()

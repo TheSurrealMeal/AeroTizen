@@ -28,14 +28,38 @@ test("watcher startup logs retain the method, readiness duration and bounded fai
 
 test("TV logs retain recent events within both count and encoded response limits", () => {
   const logger = create("service");
-  for (let i = 0; i < 500; i++)
-    logger.record("ui.visibility", { reason: "😀".repeat(200), component: "界".repeat(200) });
+  const data = { reason: "😀".repeat(200), component: "界".repeat(200) };
+  for (let i = 0; i < 500; i++) {
+    logger.ingest([{ id: "ui-" + i, at: i, source: "ui", event: "ui.visibility", data }]);
+    logger.record("ui.visibility", data);
+  }
   const snapshot = logger.snapshot();
-  assert.ok(snapshot.records.length > 0 && snapshot.records.length <= 200);
+  assert.ok(snapshot.records.length > 0 && snapshot.records.length <= 400);
   assert.equal(snapshot.records.at(-1).event, "ui.visibility");
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 256 * 1024);
   snapshot.records[0].data.reason = "mutated";
   assert.notEqual(logger.snapshot().records[0].data.reason, "mutated");
+});
+
+test("what the launcher page sends never pushes the helper's own events out of its log", () => {
+  let saved;
+  const storage = { load: (done) => done(null, saved), save: (value, done) => done(null) };
+  const log = create("service", { later: () => 1 });
+  log.record("service.start", { code: 87 });
+  for (let i = 0; i < 500; i += 1) {
+    log.ingest([{ id: "ui-" + i, at: i, source: "ui", event: "ui.visibility", data: { hidden: true } }]);
+  }
+  for (let i = 0; i < 199; i += 1) log.record("service.ready");
+  const { records } = log.snapshot();
+  assert.equal(records.length, 400);
+  assert.equal(records[0].event, "service.start");
+  assert.equal(records[1].at, 300);
+  saved = JSON.stringify(records);
+  const next = create("service", { later: () => 1 });
+  next.record("service.start", { code: 700 });
+  next.attach(storage);
+  assert.equal(next.snapshot().records.length, 400, "the next helper goes on with the same log");
+  assert.equal(next.snapshot().records.at(-1).data.code, 700);
 });
 
 test("TV logs allowlist fields, redact private values and deduplicate events", () => {

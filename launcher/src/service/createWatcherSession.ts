@@ -4,6 +4,7 @@ import type { HomePreference } from "./createHomeMode";
 import type { HomeSignalMemory } from "./createHomeSignal";
 import type { InputMemory } from "./createInputMonitor";
 import type { LauncherMemory } from "./createLauncherView";
+import type { TvMemory } from "./createTvLog";
 
 const SESSION_KEY = "aerotizen.watcher-session.v1";
 const SESSION_VERSION = 2;
@@ -39,6 +40,7 @@ export interface WatcherSession {
   readonly signalDrops: boolean;
   /** The TV was found in standby, so the screen will have changed. */
   readonly standby: boolean;
+  readonly tv: TvMemory;
   readonly watched: string | null;
 }
 
@@ -107,6 +109,23 @@ const readLauncher = (input: unknown): LauncherMemory => {
   };
 };
 
+const readTv = (input: unknown): TvMemory => {
+  const value = fields(input);
+  const answers = fields(value?.answers) || {};
+  const inputs = fields(value?.inputs) || {};
+  const on: Record<string, boolean> = {};
+  Object.keys(inputs).forEach((key) => {
+    on[key] = inputs[key] === true;
+  });
+  return {
+    answers: answers as TvMemory["answers"],
+    inputs: on,
+    inputsReadable: typeof value?.inputsReadable === "boolean" ? value.inputsReadable : null,
+    power: typeof value?.power === "string" ? value.power : "",
+    type: typeof value?.type === "string" ? value.type : "",
+  };
+};
+
 const readInput = (input: unknown): WatchedInput | null => {
   const value = fields(input);
   return value && (value.key === null || typeof value.key === "string") && typeof value.seenOn === "boolean"
@@ -139,6 +158,7 @@ const readSession = (input: unknown): WatcherSession | null => {
     seen: value.seen,
     signalDrops: value.signalDrops === true,
     standby: value.standby === true,
+    tv: readTv(value.tv),
     watched: value.watched,
   };
 };
@@ -197,6 +217,7 @@ export const createWatcherSession = (storage: HomePreference | null, clock: Boot
         seen: session.seen,
         signalDrops: session.signalDrops,
         standby: session.standby,
+        tv: session.tv,
         watched: session.watched,
       });
       if (!storage || next === saved) {

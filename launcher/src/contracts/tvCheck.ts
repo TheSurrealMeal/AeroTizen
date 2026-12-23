@@ -1,3 +1,5 @@
+import type { CompanionState } from "./homeWatcher";
+
 export const TV_CHECK_SCHEMA_VERSION = 1;
 
 /** One line of what happened. `detail` names apps and inputs by their IDs. */
@@ -21,6 +23,8 @@ export interface TvCheckReply {
   };
   /** How long the helper has been watching the screen. */
   readonly checking_s: number;
+  /** The launcher's other helper, which takes over when the TV ends this one. Null on a TV that needs none. */
+  readonly companion: CompanionState | null;
   readonly history: readonly TvCheckEntry[];
   /** Null when neither the helper nor the launcher page could read them. */
   readonly inputs: readonly { readonly key: string; readonly name: string; readonly on: boolean }[] | null;

@@ -12,26 +12,34 @@ const { createDiagnosticsContext } = loadTypeScript("launcher/src/diagnostics/se
 const createHomeMode = serviceFactory("home-mode", "launcher/src/service/createHomeMode.ts");
 const serviceModules = Object.fromEntries(
   [
+    "createCompanion",
     "createHomeSignal",
     "createInputMonitor",
     "createLauncherView",
+    "createLifeSign",
+    "createPrivateFolder",
     "createTvLog",
     "createUpdateCheck",
     "createWatcherSession",
   ].map((name) => ["./" + name, loadTypeScript("launcher/src/service/" + name + ".ts")]),
 );
-serviceModules["../contracts/tvCheck"] = loadTypeScript("launcher/src/contracts/tvCheck.ts");
+for (const name of ["homeWatcher", "tvCheck"]) {
+  serviceModules["../contracts/" + name] = loadTypeScript("launcher/src/contracts/" + name + ".ts");
+}
 const source = serviceSource("index", "launcher/src/service/index.ts");
 const SELF = "DclHome001.Home";
 const PS5 = "PlayStation 5";
 const NETFLIX = "3201907018807";
 const YOUTUBE = "111299001912";
+const { WATCHER_PORT } = loadTypeScript("launcher/src/service/protocol.ts");
 
 function harness(options = {}) {
   let clock = 1000000;
   let serial = 0;
   const timers = new Map();
   const requests = [];
+  const hellos = [];
+  const services = [];
   const servers = [];
   const launches = [];
   const artReplies = [];
@@ -48,6 +56,8 @@ function harness(options = {}) {
   let inputRead = { ms: 0, blocks: false };
   let installed = options.version;
   const exits = [];
+  const inFolder = (tz, open, failed) =>
+    tz?.filesystem ? tz.filesystem.resolve("wgt-private", open, failed, "rw") : open();
   const preference = options.noPreference
     ? null
     : {
@@ -136,6 +146,10 @@ function harness(options = {}) {
   const http = {
     get(options, callback) {
       const req = new EventEmitter();
+      if (options.port === WATCHER_PORT) {
+        hellos.push({ at: clock, path: options.path });
+        return req;
+      }
       const item = { options, callback, req, replied: false };
       req.destroy = () => {
         item.destroyed = true;
@@ -182,7 +196,13 @@ function harness(options = {}) {
             arch: process.arch,
             read: (done) => done(null, "VERSION_ID=9.0.0\nBUILD_ID=test"),
           });
-      if (name === "./diagnostics-store") return (tz, ready) => ready(options.diagnosticsStorage || null);
+      if (name === "./diagnostics-store")
+        return (tz, ready) =>
+          inFolder(
+            tz,
+            () => ready(options.diagnosticsStorage || null),
+            () => ready(null),
+          );
       if (name === "./ip-control") {
         if (options.ipControlLoadError) throw options.ipControlLoadError;
         return () => {};
@@ -196,7 +216,7 @@ function harness(options = {}) {
       if (name === "./home-store")
         return (tz, ready) => {
           heldStorage = () => ready(preference, !!options.storageReadFailed);
-          if (!options.holdStorage) heldStorage();
+          if (!options.holdStorage) inFolder(tz, heldStorage, () => ready(null, true));
         };
       if (name === "url") return url;
       if (serviceModules[name]) return serviceModules[name];
@@ -215,6 +235,7 @@ function harness(options = {}) {
     clearInterval: (id) => timers.delete(id),
     tizen: {
       preference,
+      ...(options.resolveFolder ? { filesystem: { resolve: options.resolveFolder } } : {}),
       systeminfo: {
         getCapability: () => options.platform || "9.0",
         getPropertyValue(property, success, failure) {
@@ -231,7 +252,15 @@ function harness(options = {}) {
           return undefined;
         },
       },
+      ApplicationControl: function (operation) {
+        this.operation = operation;
+      },
       application: {
+        launchAppControl({ operation }, id, success, failure) {
+          services.push({ at: clock, id, operation });
+          if (options.serviceError) failure(options.serviceError);
+          else success();
+        },
         launch(id, success, failure) {
           launches.push({ at: clock, id });
           if (options.launchError) {
@@ -317,6 +346,8 @@ function harness(options = {}) {
     art,
     artReplies,
     requests,
+    hellos,
+    services,
     servers,
     launches,
     statuses,
@@ -1368,8 +1399,9 @@ test("a spare copy of the service takes over when the TV ends the active one", (
   h.advance(60000);
   assert.equal(h.requests.length, 0, "the spare copy waits");
   taken = false;
-  h.advance(10000);
-  assert.equal(h.state().watched, NETFLIX);
+  h.advance(500);
+  assert.equal(h.state().watched, NETFLIX, "at once, because the launcher may be about to open an app");
+  h.advance(9500);
   assert.equal(h.launches.length, 0, "it does not cover the app");
   h.show();
   h.advance(5000);
@@ -2590,6 +2622,9 @@ test("everything the helper logs survives the filter of a log report", () => {
   h.advance(9000);
   h.setInput(1, PS5, true);
   h.advance(6000);
+  h.advance(120000);
+  h.control("/companion?role=spare&ms=5000");
+  h.advance(16000);
   let report;
   h.servers[0].handler(
     { method: "GET", url: "/diagnostics/logs", headers: { "x-aerotizen-diagnostics": "1" } },
@@ -2626,6 +2661,11 @@ test("everything the helper logs survives the filter of a log report", () => {
   has("app.launch_accepted", { app_id: SELF });
   has("watcher.checking", { action: "status", status: "failed" });
   has("watcher.checking", { action: "hdmi", status: "failed", line: 1 });
+  has("service.start", { mode: "watcher" });
+  has("service.launch_requested", { mode: "hold", code: 1 });
+  has("service.launch_accepted", { mode: "hold" });
+  has("service.ready", { mode: "hold", code: 5 });
+  has("service.unavailable", { mode: "hold" });
 });
 
 test("what happened before the TV restarted the service stays on the TV check page", () => {
@@ -2640,8 +2680,8 @@ test("what happened before the TV restarted the service stays on the TV check pa
   h.advance(4000);
   const details = h.control("/check").history.map((item) => item.detail);
   assert.equal(details.filter((line) => line === "opened AppA").length, 1);
-  assert.ok(details.some((line) => /^helper started/.test(line)));
-  assert.ok(details.indexOf("opened AppA") < details.lastIndexOf("carried on with AppA"));
+  assert.ok(details.some((line) => /^main helper started/.test(line)));
+  assert.ok(details.indexOf("opened AppA") < details.lastIndexOf("main helper carried on with AppA"));
 });
 
 test("an answer that keeps flipping does not push everything else out of the log", () => {
@@ -2915,6 +2955,202 @@ test("a second service instance that cannot own the port never watches", () => {
   assert.equal(h.artReplies.length, 0);
   assert.equal(h.state().heartbeats, 0);
   assert.equal(h.requests.length, 0, "a duplicate never polls the TV");
+});
+
+const SPARE = "DclHome001.Spare";
+const hello = (h, seconds, role = "spare") => {
+  for (let i = 0; i < seconds; i += 5) {
+    h.control("/companion?role=" + role + "&ms=" + i * 1000);
+    h.advance(5000);
+  }
+};
+
+test("a Tizen 10 helper starts the launcher's second helper, and again when the TV has ended it", () => {
+  const h = tizen10();
+  assert.equal(h.services.length, 0);
+  assert.equal(h.state().spare, "missing");
+  h.advance(120000); // three minutes after its own start, so that the TV never ends both at the same time
+  assert.deepEqual(
+    h.services.map(({ id, operation }) => [id, operation]),
+    [[SPARE, "http://tizen.org/appcontrol/operation/service"]],
+  );
+  assert.equal(h.state().spare, "starting");
+  hello(h, 600);
+  assert.equal(h.state().spare, "ready");
+  assert.equal(h.services.length, 1);
+  h.advance(16000);
+  assert.equal(h.services.length, 2, "it is gone, and the TV did not start it by itself");
+  const lines = h.control("/check").history.map(({ detail }) => detail);
+  for (const line of ["asked the TV for the spare helper", "the spare helper is there", "the spare helper is gone"]) {
+    assert.ok(lines.includes(line), line);
+  }
+});
+
+test("a missing second helper waits until it would outlive this one by minutes", () => {
+  const h = tizen10();
+  h.advance(120000);
+  hello(h, 430); // until 614 seconds after its own start, and the TV looks at it every 600
+  h.advance(160000);
+  assert.equal(h.services.length, 1);
+  h.advance(10000);
+  assert.equal(h.services.length, 2);
+});
+
+test("a TV that does not start the second helper is asked less and less often", () => {
+  const h = tizen10({ serviceError: { name: "NotFoundError" } });
+  h.advance(3600000);
+  assert.equal(h.state().spare, "failed");
+  assert.equal(h.control("/check").history.at(-1).detail, "the TV did not start the spare helper (NotFoundError)");
+  assert.ok(h.services.length >= 6 && h.services.length <= 9, h.services.length + " times in an hour");
+  assert.equal(h.launches.length, 1);
+});
+
+test("only a Tizen 10 TV that is on gets a second helper", () => {
+  const older = ready({ capability: false });
+  older.advance(600000);
+  assert.equal(older.services.length, 0);
+  const h = tizen10();
+  h.show();
+  h.setPowerState("standby");
+  h.advance(300000);
+  assert.equal(h.services.length, 0);
+});
+
+test("the second helper says that it is there, takes over and starts the first one again", () => {
+  let taken = true;
+  const h = harness({ capability: false, platform: "10.0", inputs: {}, portInUse: () => taken });
+  h.api.runAsSpare();
+  h.api.onStart();
+  h.advance(20000);
+  assert.match(h.hellos[0].path, /^\/companion\?role=spare&ms=\d+$/);
+  assert.equal(h.hellos.length, 5, "every five seconds");
+  taken = false;
+  h.advance(170000);
+  assert.deepEqual(
+    h.services.map(({ id }) => id),
+    ["DclHome001.Watcher"],
+  );
+  hello(h, 60, "main");
+  assert.equal(h.state().spare, "ready");
+  assert.equal(h.services.length, 1);
+});
+
+test("only the helper that has the port writes the log", () => {
+  let taken = true;
+  const saved = [];
+  const diagnosticsStorage = {
+    load: (done) => done(null, JSON.stringify([{ id: "a-1", at: 1, source: "ui", event: "ui.loaded", data: {} }])),
+    save(value, done) {
+      saved.push(JSON.parse(value).map(({ event }) => event));
+      done(null);
+    },
+  };
+  const h = harness({ capability: false, platform: "10.0", portInUse: () => taken, diagnosticsStorage });
+  h.api.onStart();
+  h.advance(30000);
+  assert.equal(saved.length, 0);
+  taken = false;
+  h.advance(2000);
+  assert.ok(saved.at(-1).includes("ui.loaded"), "what the helper before wrote is still there");
+  assert.ok(saved.at(-1).includes("service.start"));
+});
+
+test("a helper whose first question about its folder leads to nothing still works and writes its log", () => {
+  let questions = 0;
+  let writes = 0;
+  const diagnosticsStorage = { load: (done) => done(null, null), save: (value, done) => ((writes += 1), done(null)) };
+  const h = harness({
+    capability: false,
+    platform: "10.0",
+    diagnosticsStorage,
+    resolveFolder(path, done) {
+      questions += 1;
+      if (questions > 1) done({ toURI: () => "file:///private" });
+    },
+  });
+  h.api.onStart();
+  h.advance(2000);
+  assert.equal(h.state().homeControl.mode, "watcher");
+  assert.ok(h.state().heartbeats > 0);
+  assert.ok(writes > 0);
+  assert.ok(questions <= 3, "one answer is enough for everything that it saves");
+});
+
+test("a helper that starts after a gap says since when there was none", () => {
+  const stored = new Map();
+  const before = tizen10({ stored, bootedAt: 900000 });
+  before.advance(120000);
+  const later = () => {
+    const h = harness({ capability: false, platform: "10.0", stored: new Map(stored), bootedAt: 900000 });
+    h.advance(3600000);
+    h.api.onStart();
+    h.advance(1000);
+    return h.control("/check").history;
+  };
+  const history = later();
+  const gap = history.find(({ kind }) => kind === "gap");
+  assert.equal(gap.detail, "no helper from here on, for 57 min with the TV on");
+  assert.ok(gap.at <= before.now() && gap.at > before.now() - 61000);
+  assert.deepEqual(
+    history.map(({ at }) => at),
+    history.map(({ at }) => at).sort((a, b) => a - b),
+  );
+  before.api.onExit();
+  assert.match(later().find(({ kind }) => kind === "gap").detail, /The TV had stopped it$/);
+});
+
+test("standby, a power cut and the usual restarts are no gap", () => {
+  const { createLifeSign } = serviceModules["./createLifeSign"];
+  const stored = new Map();
+  const storage = {
+    exists: (key) => stored.has(key),
+    getValue: (key) => stored.get(key),
+    setValue: (key, value) => stored.set(key, value),
+  };
+  let tv = { at: 5000, awake: 5000, boot: "first" };
+  const newSign = () => createLifeSign(storage, { awakeMs: () => tv.awake, bootId: () => tv.boot, now: () => tv.at });
+  assert.equal(newSign().gap(), null, "the first helper ever");
+  newSign().beat();
+  tv = { ...tv, at: 28800000, awake: 95000 };
+  assert.equal(newSign().gap(), null, "a night in standby");
+  tv = { ...tv, awake: 605000 };
+  assert.deepEqual(newSign().gap(), { at: 5000, awakeMs: 600000, stopped: false });
+  tv = { ...tv, boot: "second" };
+  assert.equal(newSign().gap(), null, "a power cut");
+});
+
+test("a helper that the TV has restarted does not log everything again, however often that happens", () => {
+  const options = { inputs: { 1: { name: PS5, on: false } }, stored: new Map(), bootedAt: 900000 };
+  let h = tizen10(options);
+  h.control("/watch?id=" + NETFLIX);
+  h.show(NETFLIX);
+  h.advance(5000);
+  const seen = h.control("/check").history.length;
+  const newLines = () => h.control("/check").history.slice(seen);
+  const restart = () => {
+    const before = h;
+    h = harness({ capability: false, platform: "10.0", ...options });
+    for (const [id, value] of before.statuses) h.statuses.set(id, value);
+    h.advance(before.now() - h.now() + 2000);
+    h.api.onStart();
+    h.advance(10000);
+  };
+  restart();
+  assert.deepEqual(
+    newLines().map(({ kind }) => kind),
+    ["start", "restored"],
+  );
+  const [first] = newLines();
+  for (let times = 0; times < 5; times += 1) restart();
+  assert.deepEqual(
+    newLines().map(({ kind }) => kind),
+    ["start", "start", "restored"],
+  );
+  assert.deepEqual(newLines()[0], first, "when they began");
+  assert.equal(newLines().at(-1).detail, "main helper carried on with " + NETFLIX);
+  h.show();
+  h.advance(3000);
+  assert.equal(h.launches.length, 1);
 });
 
 let failed = 0;

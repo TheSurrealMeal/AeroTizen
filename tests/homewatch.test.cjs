@@ -40,9 +40,10 @@ function harness(options = {}) {
         getAppMetaData: () => [],
         getAppsInfo: (done) => done([]),
         launch: (id, success, failed) => calls.push({ id, failed }),
-        launchAppControl: (control, id, done) => {
+        launchAppControl: (control, id, done, failed) => {
           calls.push({ service: true, id });
-          done();
+          if (options.refused) failed();
+          else done();
         },
       },
       ApplicationControl: function () {},
@@ -92,6 +93,9 @@ function harness(options = {}) {
   XMLHttpRequest.prototype.fail = function () {
     this.onerror();
   };
+  XMLHttpRequest.prototype.expire = function () {
+    this.ontimeout();
+  };
   const window = {
     AeroTizen: A,
     AeroDiagnostics: { record: (event, data) => logs.push({ event, data }), flush() {} },
@@ -133,18 +137,26 @@ function harness(options = {}) {
   function loadWrt(reject = false) {
     class Service {
       constructor(id) {
-        assert.equal(id, "Watcher");
+        this.id = id;
       }
       start() {
-        calls.push({ wrt: true });
+        calls.push({ wrt: true, id: this.id });
         return reject ? Promise.reject(new Error("Rejected")) : Promise.resolve();
       }
     }
     windowEvents["aero-wrt-service"]({ detail: Service });
   }
+  // Nothing answers, until the page gives up on AppControl and loads the TV's own module.
+  function reachWrt() {
+    while (!scripts.length) {
+      requests.at(-1).fail();
+      advance(200);
+    }
+  }
   return {
     A,
     calls,
+    reachWrt,
     requests,
     informed,
     messages,
@@ -196,32 +208,115 @@ test("failed Samsung launch releases the temporary leave state", () => {
   assert.ok(h.requests[1].url.endsWith("/home"));
 });
 
-for (const version of ["10.0"]) {
-  test("Tizen " + version + " shares one wrt startup attempt and waits for a valid HTTP reply", async () => {
-    const h = harness({ version });
+test("Tizen 10 asks once for a helper that may stay in the background, and waits for a valid HTTP reply", () => {
+  const h = harness({ version: "10.0" });
+  let ready = 0;
+  h.A.homewatch.start(() => ready++);
+  h.A.homewatch.start(() => ready++);
+  assert.equal(h.requests.length, 1);
+  h.requests[0].fail();
+  assert.deepEqual(h.calls, [{ service: true, id: "Watcher" }]);
+  assert.equal(ready, 0, "start acknowledgement is not readiness");
+  h.requests[1].reply({});
+  for (let waited = 0; waited < 6000; waited += 200) {
+    h.advance(200);
+    h.requests.at(-1).fail();
+  }
+  h.advance(200);
+  h.requests.at(-1).reply(healthy);
+  assert.equal(ready, 2);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.scripts.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.ok(h.logs.some((log) => log.event === "service.ready" && log.data.method === "app_control"));
+});
+
+test("Tizen 10 falls back to the TV's own module, and goes straight to it from then on", async () => {
+  for (const refused of [false, true]) {
+    const h = harness({ version: "10.0", refused });
     let ready = 0;
     h.A.homewatch.start(() => ready++);
-    h.A.homewatch.start(() => ready++);
-    assert.equal(h.requests.length, 1);
-    h.requests[0].fail();
-    assert.equal(h.scripts.length, 1);
+    h.reachWrt();
     assert.equal(h.scripts[0].type, "module");
     assert.match(h.scripts[0].textContent, /wrt:service/);
-    assert.equal(h.calls.length, 0);
     h.loadWrt();
     await Promise.resolve();
     assert.equal(ready, 0, "start acknowledgement is not readiness");
-    h.requests[1].reply({});
-    h.advance(200);
-    h.requests[2].reply(healthy);
-    assert.equal(ready, 2);
-    assert.equal(h.calls.length, 1);
+    h.requests.at(-1).reply(healthy);
+    assert.equal(ready, 1);
     assert.equal(h.windowEvents["aero-wrt-service"], undefined);
     assert.equal(h.scripts[0].parentNode, null);
     assert.equal(h.timers.size, 0);
-    assert.ok(h.logs.some((log) => log.event === "service.ready" && log.data.method === "wrt_service"));
-  });
-}
+    const probes = h.requests.length;
+    assert.equal(probes > 20, !refused, "a refusal needs no waiting");
+    h.A.homewatch.start();
+    while (h.calls.length < 3) {
+      h.requests.at(-1).fail();
+      h.advance(200);
+    }
+    assert.deepEqual(
+      h.calls.map(({ wrt = false }) => wrt),
+      [false, true, true],
+    );
+  }
+});
+
+test("a page whose helper is gone gives the spare one time to take over before it starts another", () => {
+  const h = harness({ version: "10.0" });
+  h.A.homewatch.request("/home");
+  h.requests[0].reply(healthy);
+  h.A.homewatch.request("/watch?id=AppA");
+  h.requests[1].fail();
+  h.requests[2].fail();
+  h.advance(200);
+  h.requests[3].fail();
+  h.advance(200);
+  h.requests[4].reply(healthy);
+  assert.match(h.requests[5].url, /\/watch\?id=AppA$/);
+  assert.equal(h.calls.length, 0);
+
+  h.requests[5].reply({ watched: "AppA" });
+  h.A.homewatch.start();
+  h.requests.at(-1).fail();
+  for (let waited = 200; waited < 2000; waited += 200) {
+    h.advance(200);
+    h.requests.at(-1).fail();
+  }
+  assert.equal(h.calls.length, 0);
+  h.advance(200);
+  h.requests.at(-1).fail();
+  assert.equal(h.calls.length, 1);
+});
+
+test("a helper that is too busy to answer gets no second one beside it", () => {
+  const h = harness({ version: "10.0" });
+  let ready = 0;
+  h.A.homewatch.start(() => ready++);
+  for (let waited = 0; waited < 9000; waited += 950) {
+    h.advance(750);
+    h.requests.at(-1).expire();
+    h.advance(200);
+  }
+  assert.equal(h.calls.length, 0);
+  h.requests.at(-1).reply(healthy);
+  assert.equal(ready, 1);
+});
+
+test("the page has the TV's own module start the spare helper when the working one could not", () => {
+  const h = harness({ version: "10.0" });
+  const status = (spare) => {
+    h.A.homewatch.request("/home");
+    h.requests.at(-1).reply({ ...healthy, spare });
+  };
+  status("missing");
+  status("starting");
+  assert.equal(h.scripts.length, 0);
+  status("failed");
+  h.loadWrt();
+  assert.deepEqual(h.calls, [{ wrt: true, id: "DclHome001.Spare" }]);
+  status("failed");
+  assert.equal(h.calls.length, 1, "once is enough for one launcher page");
+});
 
 for (const version of ["6.0", "8.0", "9.0"]) {
   test("Tizen " + version + " keeps AppControl startup but still verifies HTTP readiness", () => {
@@ -286,13 +381,13 @@ test("Tizen 9 tries wrt only after the existing start fails its HTTP readiness c
 
 test("module errors and timeouts clean up and reject late callbacks", () => {
   for (const timeout of [true, false]) {
-    const h = harness({ version: "10.0" });
+    const h = harness({ version: "10.0", refused: true });
     let failed = 0;
     h.A.homewatch.start(
       () => assert.fail("unexpected readiness"),
       () => failed++,
     );
-    h.requests[0].fail();
+    h.reachWrt();
     const late = h.windowEvents["aero-wrt-service"];
     if (timeout) h.advance(30000);
     else h.scripts[0].onerror();
@@ -308,37 +403,36 @@ test("module errors and timeouts clean up and reject late callbacks", () => {
   }
 });
 
-test("a rejected wrt start fails once without falling back to the ineffective service operation", async () => {
-  const h = harness({ version: "10.0" });
+test("a start that the TV rejects both ways fails once", async () => {
+  const h = harness({ version: "10.0", refused: true });
   let failed = 0;
   h.A.homewatch.start(
     () => assert.fail("unexpected readiness"),
     () => failed++,
   );
-  h.requests[0].fail();
+  h.reachWrt();
   h.loadWrt(true);
   await Promise.resolve();
   h.advance(30000);
   assert.equal(failed, 1);
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0].wrt, true);
+  assert.equal(h.calls.length, 2);
 });
 
 test("a rejected start can still recover when the existing service answers HTTP", async () => {
-  const h = harness({ version: "10.0" });
+  const h = harness({ version: "10.0", refused: true });
   let ready = 0;
   h.A.homewatch.start(
     () => ready++,
     () => assert.fail("HTTP proves readiness"),
   );
-  h.requests[0].fail();
+  h.reachWrt();
   h.loadWrt(true);
   await Promise.resolve();
-  h.requests[1].reply();
+  h.requests.at(-1).reply();
   assert.equal(ready, 1);
 });
 
-test("handoff recovery restores app inventory before retrying leave and launching YouTube", async () => {
+test("handoff recovery restores app inventory before retrying leave and launching YouTube", () => {
   const h = harness({ version: "10.0", native: true });
   h.A.homewatch.reportApps(["one", "two"]);
   h.requests[0].reply({});
@@ -348,22 +442,19 @@ test("handoff recovery restores app inventory before retrying leave and launchin
     () => assert.fail("handoff should recover"),
   );
   h.requests[1].fail();
-  h.requests[2].fail();
-  h.loadWrt();
-  await Promise.resolve();
-  h.requests[3].reply();
-  assert.match(h.requests[4].url, /\/apps\?ids=one,two$/);
+  h.requests[2].reply();
+  assert.match(h.requests[3].url, /\/apps\?ids=one,two$/);
   assert.equal(launched, 0);
-  h.requests[4].reply({});
-  assert.match(h.requests[5].url, /\/leave$/);
+  h.requests[3].reply({});
+  assert.match(h.requests[4].url, /\/leave$/);
   assert.equal(launched, 0);
-  h.requests[5].reply({ leaving: true });
-  h.requests[5].reply({ leaving: true });
+  h.requests[4].reply({ leaving: true });
+  h.requests[4].reply({ leaving: true });
   assert.equal(launched, 1);
 });
 
 test("a recovered request is not retried again and reuses the cached wrt module on later recovery", async () => {
-  const h = harness({ version: "10.0" });
+  const h = harness({ version: "10.0", refused: true });
   let failed = 0;
   h.A.homewatch.request(
     "/leave",
@@ -371,18 +462,21 @@ test("a recovered request is not retried again and reuses the cached wrt module 
     () => failed++,
   );
   h.requests[0].fail();
-  h.requests[1].fail();
+  h.reachWrt();
   h.loadWrt();
   await Promise.resolve();
-  h.requests[2].reply();
-  h.requests[3].fail();
-  h.requests[3].fail();
+  h.requests.at(-1).reply();
+  const again = h.requests.at(-1);
+  assert.match(again.url, /\/leave$/);
+  again.fail();
+  again.fail();
   assert.equal(failed, 1);
-  assert.equal(h.calls.length, 1);
-  h.A.homewatch.start();
-  h.requests[4].fail();
-  h.requests[5].reply();
   assert.equal(h.calls.length, 2);
+  h.A.homewatch.start();
+  h.advance(3000);
+  h.requests.at(-1).fail();
+  h.requests.at(-1).reply();
+  assert.equal(h.calls.length, 3);
   assert.equal(h.scripts.length, 1);
 });
 
@@ -420,7 +514,7 @@ test("startup diagnostics cannot trigger a service launch", () => {
   assert.equal(h.calls.length, 0);
 });
 
-test("an app launch waits for its recovered watch acknowledgement", async () => {
+test("an app launch waits for its recovered watch acknowledgement", () => {
   const h = harness({ version: "10.0", native: true });
   let launches = 0;
   h.A.homewatch.prepareAppLaunch(
@@ -430,8 +524,6 @@ test("an app launch waits for its recovered watch acknowledgement", async () => 
   );
   h.requests[0].fail();
   h.requests[1].fail();
-  h.loadWrt();
-  await Promise.resolve();
   h.requests[2].reply();
   assert.equal(launches, 0);
   h.requests[3].reply({ watched: "regular.app" });
@@ -551,12 +643,12 @@ test("a helper that is left over from before an update makes room, one copy afte
   h.advance(200);
   h.requests.at(-1).reply(old); // its spare copy took over
   assert.equal(paths().at(-1), "/retire?version=3.7.105");
-  h.requests.at(-1).fail();
-  h.advance(200);
+  while (!h.calls.length) {
+    h.requests.at(-1).fail();
+    h.advance(200);
+  }
   assert.equal(ready, 0);
-  h.requests.at(-1).fail();
-  h.loadWrt();
-  assert.deepEqual(h.calls, [{ wrt: true }], "then the new one is started");
+  assert.deepEqual(h.calls, [{ service: true, id: "Watcher" }], "then the new one is started");
   h.requests.at(-1).reply({ ...healthy, version: "3.7.105" });
   assert.equal(ready, 1);
   assert.equal(paths().filter((path) => path.startsWith("/retire")).length, 2);
@@ -582,7 +674,7 @@ test("a helper that cannot make room is used as it is", () => {
 
 // Seen on a 2025 Frame (Tizen 10): after a cold boot the service answered about a second before it
 // had read the Home mode, and refused the watch until then.
-test("an app launch waits until the service has read the Home mode", async () => {
+test("an app launch waits until the service has read the Home mode", () => {
   for (const starting of [false, true]) {
     const h = harness({ version: "10.0", native: true });
     let launches = 0;
@@ -595,8 +687,6 @@ test("an app launch waits until the service has read the Home mode", async () =>
       h.requests[0].fail();
       h.requests[1].fail();
       h.advance(3000); // after 4 seconds Tizen 10 opens the app in any case, as tested above
-      h.loadWrt();
-      await Promise.resolve();
     } else {
       h.requests[0].reply({ watched: null, homeReady: false });
     }
@@ -607,7 +697,7 @@ test("an app launch waits until the service has read the Home mode", async () =>
     assert.match(h.requests.at(-1).url, /\/watch\?id=regular.app$/);
     h.requests.at(-1).reply({ watched: "regular.app", homeReady: true });
     assert.equal(launches, 1);
-    assert.equal(h.scripts.length, starting ? 1 : 0, "a service that answers is not started again");
+    assert.equal(h.calls.length, starting ? 1 : 0, "a service that answers is not started again");
   }
 });
 
@@ -629,30 +719,27 @@ test("an app launch fails once when the service never reads the Home mode", () =
   assert.equal(h.timers.size, 0);
 });
 
-test("an old home recovery cannot rearm the watcher after a newer leave request", async () => {
+test("an old home recovery cannot rearm the watcher after a newer leave request", () => {
   const h = harness({ version: "10.0" });
   h.A.homewatch.request("/home");
   h.requests[0].fail();
   h.A.homewatch.request("/leave", () => {});
   h.requests[2].fail();
   h.requests[1].fail();
-  h.loadWrt();
-  await Promise.resolve();
   h.requests[3].reply();
   assert.equal(h.requests.length, 5);
   assert.match(h.requests[4].url, /\/leave$/);
   h.requests[4].reply({ leaving: true });
 });
 
-test("inventory changed during recovery is restored before readiness", async () => {
+test("inventory changed during recovery is restored before readiness", () => {
   const h = harness({ version: "10.0" });
   h.A.homewatch.reportApps(["old"]);
   h.requests[0].reply({});
   let ready = 0;
   h.A.homewatch.start(() => ready++);
   h.requests[1].fail();
-  h.loadWrt();
-  await Promise.resolve();
+  h.advance(200);
   h.requests[2].reply();
   h.A.homewatch.reportApps(["new"]);
   h.requests[4].reply({});
@@ -804,28 +891,32 @@ test("the page restarts a service that the TV ended behind an open app", () => {
   assert.equal(h.requests.length, 2, "it keeps looking");
   assert.equal(h.calls.length, 0);
   h.requests[1].fail();
-  h.requests[2].fail(); // asked once more before it is started again
-  h.loadWrt();
-  assert.deepEqual(h.calls, [{ wrt: true }]);
-  h.requests[3].reply();
+  while (!h.calls.length) {
+    h.requests.at(-1).fail(); // no spare one takes over
+    h.advance(200);
+  }
+  assert.deepEqual(h.calls, [{ service: true, id: "Watcher" }]);
+  h.requests.at(-1).reply();
+  const asked = h.requests.length;
   h.advance(30000);
-  assert.equal(h.requests.length, 5);
-  h.requests[4].reply();
+  assert.equal(h.requests.length, asked + 1);
+  h.requests.at(-1).reply();
   hide(false);
-  h.requests[5].reply();
+  h.requests.at(-1).reply();
   h.advance(60000);
-  assert.equal(h.requests.length, 6, "the launcher on screen notices by itself");
+  assert.equal(h.requests.length, asked + 2, "the launcher on screen notices by itself");
   assert.equal(h.timers.size, 0);
 });
 
 test("typed watcher disposal releases module loading, requests, timers and visibility listener", () => {
-  const h = harness({ version: "10.0" });
+  const h = harness({ version: "10.0", refused: true });
   let delivered = 0;
   h.A.homewatch.start(
     () => delivered++,
     () => delivered++,
   );
-  h.requests[0].fail();
+  h.reachWrt();
+  const calls = h.calls.length;
   const lateModule = h.windowEvents["aero-wrt-service"];
   const lateError = h.scripts[0].onerror;
   h.A.homewatch.request(
@@ -835,7 +926,9 @@ test("typed watcher disposal releases module loading, requests, timers and visib
   );
   h.A.homewatch.dispose();
   h.A.homewatch.dispose();
-  assert.equal(h.requests[1].aborted, true);
+  const last = h.requests.at(-1);
+  const asked = h.requests.length;
+  assert.equal(last.aborted, true);
   assert.equal(h.timers.size, 0);
   assert.equal(h.events.visibilitychange, undefined);
   assert.equal(h.windowEvents["aero-wrt-service"], undefined);
@@ -846,7 +939,7 @@ test("typed watcher disposal releases module loading, requests, timers and visib
     },
   });
   lateError();
-  h.requests[1].reply({ leaving: true });
+  last.reply({ leaving: true });
   h.advance(60000);
   h.A.homewatch.start();
   h.A.homewatch.reportApps(Object.freeze(["next.app"]));
@@ -854,8 +947,8 @@ test("typed watcher disposal releases module loading, requests, timers and visib
   h.A.homewatch.watch("next.app");
   h.A.homewatch.useSamsungHome();
   assert.equal(delivered, 0);
-  assert.equal(h.requests.length, 2);
-  assert.equal(h.calls.length, 0);
+  assert.equal(h.requests.length, asked);
+  assert.equal(h.calls.length, calls);
   assert.deepEqual(h.messages, []);
 });
 
@@ -875,10 +968,11 @@ test("typed watcher disposal aborts readiness and cancels a scheduled retry", ()
 });
 
 test("typed watcher ignores native promise rejection and launch failure after disposal", async () => {
-  const h = harness({ version: "10.0" });
+  const h = harness({ version: "10.0", refused: true });
   h.A.homewatch.start();
-  h.requests[0].fail();
+  h.reachWrt();
   h.loadWrt(true);
+  const asked = h.requests.length;
   h.A.homewatch.useSamsungHome();
   h.requests.at(-1).reply({ leaving: true });
   const lateFailure = h.calls.at(-1).failed;
@@ -888,7 +982,7 @@ test("typed watcher ignores native promise rejection and launch failure after di
   h.advance(60000);
   assert.equal(h.timers.size, 0);
   assert.deepEqual(h.messages, []);
-  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests.length, asked + 1);
 });
 
 test("typed watcher aborts the current probe when a synchronous initial failure starts recovery", () => {

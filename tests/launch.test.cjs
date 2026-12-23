@@ -199,8 +199,8 @@ function watcherHarness() {
               ? (tz, ready) => ready(null, false)
               : name === "./protocol" || name.startsWith("./create")
                 ? loadTypeScript("launcher/src/service/" + name.slice(2) + ".ts")
-                : name === "../contracts/tvCheck"
-                  ? loadTypeScript("launcher/src/contracts/tvCheck.ts")
+                : name.startsWith("../contracts/")
+                  ? loadTypeScript("launcher/src/" + name.slice(3) + ".ts")
                   : require(name),
     module: { exports: {} },
     tizen: { application: { launch: (id) => launches.push(id) } },
