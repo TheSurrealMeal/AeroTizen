@@ -1,0 +1,406 @@
+#!/bin/bash
+# Puts the TV launcher (AeroTizen @VERSION@) on a Samsung U8000H from this Mac.
+#
+# It unpacks the installer, finds the TV, checks Developer mode, gets the TV's certificates through
+# Samsung's sign-in page, installs the launcher and opens it. If the launcher is already on the TV,
+# it skips all that. Then it saves what the TV reports for an hour, so problems can be traced.
+#
+# There are two kinds of certificate. The ordinary one is enough to install the launcher. The TV only
+# lets it start by itself, and restarts its helper, with a partner certificate. That one comes from
+# the small program partner-certificate, and lies next to the ordinary one.
+#
+# It writes only to this folder and to the installer's own folder, ~/.config/aerotizen.
+# setup-log.txt holds everything it did.
+
+cd "$(dirname "$0")" || exit 1
+ARCHIVE=aerotizen-3.2.3-macos-arm64.tar.gz
+ARCHIVE_SHA=7d9d48e6af0ed6c27b6c9da7fcdf600e5f50111c7fab31e34878808c4c398ac7
+PACKAGE=AeroTizen-U8000H.wgt
+PACKAGE_SHA=@PACKAGE_SHA@
+CLI=./aerotizen
+PARTNER_ARCHIVE=partner-certificate-1.0-macos-arm64.tar.gz
+PARTNER_ARCHIVE_SHA=9a1a6f73ae2633d3f0e049228e6465f9aac4a27ba03aed8720ad549c09ac3013
+PARTNER=./partner-certificate
+# The installer looks for certificates below the home folder that it is given.
+PARTNER_HOME="$HOME/.config/aerotizen/partner"
+APP=DclHome001.Home
+VERSION=@VERSION@
+LOG=setup-log.txt
+LOOK_SECONDS=900
+ALONE=""
+SCRATCH=$(mktemp -d)
+COUNT=0
+SAVED=""
+CONNECT_SECONDS=1800
+SAVE_SECONDS=3600
+REMOVE_SECONDS=900
+SAVE_TV_LOG_EVERY=60
+
+exec 3>&1
+exec > >(tee -a "$LOG") 2>&1
+
+say() { printf '\n%s\n' "$*"; }
+mark() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+stop() {
+  mark "STOPPED $*"
+  say "It stopped: $*."
+  say "Tell Claude it stopped. The details are saved, so you can close this window."
+  sleep 1
+  exit 1
+}
+
+info() { curl -s -m 4 "http://$1:8001/api/v2/"; }
+field() { printf '%s' "$1" | LC_ALL=C sed -n 's/.*"'"$2"'" *: *"\([^"]*\)".*/\1/p' | head -1; }
+
+# This Mac's address on the network that reaches $1.
+mac_ip() {
+  local port
+  port=$(route -n get "${1:-default}" 2>/dev/null | awk '/interface:/{print $2}')
+  ipconfig getifaddr "${port:-en0}" 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null
+}
+
+announced() { "$CLI" discover 2>/dev/null | LC_ALL=C sed -n 's/.*"ip": *"\([0-9.]*\)".*/\1/p'; }
+answers() { [ -n "$(field "$(info "$1")" modelName)" ] && echo "$1"; }
+# Asks every address on the networks this Mac is on, for a TV that doesn't announce itself.
+scan() {
+  local port ip i
+  for port in en0 en1 en2 en3 en4 en5 en6 en7 en8; do
+    ip=$(ipconfig getifaddr "$port" 2>/dev/null) || continue
+    for i in $(seq 1 254); do answers "${ip%.*}.$i" & done
+  done
+  wait
+}
+# The U8000H, or a Samsung TV that already has Developer mode on.
+is_ours() {
+  local device model mode
+  device=$(info "$1")
+  model=$(field "$device" modelName)
+  mode=$(field "$device" developerMode)
+  mark "SEEN $1 model=$model developerMode=$mode developerIP=$(field "$device" developerIP)"
+  printf '%s' "$model" | grep -qiE '^[A-Z]{0,3}[0-9]*U8000' || [ "$mode" = 1 ]
+}
+find_tv() {
+  local how ip
+  for how in announced scan; do
+    for ip in $("$how"); do
+      if is_ours "$ip"; then
+        echo "$ip"
+        return
+      fi
+    done
+  done
+}
+
+look_for_tv() {
+  local until=$((SECONDS + LOOK_SECONDS)) told=""
+  while :; do
+    TV=$(find_tv)
+    [ -n "$TV" ] && return
+    [ "$SECONDS" -lt "$until" ] || stop "it couldn't find the TV on this network"
+    if [ -z "$told" ]; then
+      told=1
+      mark "WAITING no TV yet, mac=$(mac_ip)"
+      say "I can't see it yet. Is the TV on, and on the same Wi-Fi as this Mac? I'll keep looking."
+    fi
+    sleep 3
+  done
+}
+
+connect() {
+  local until=$((SECONDS + CONNECT_SECONDS)) device mode host me status now last="" moved
+  while :; do
+    device=$(info "$TV")
+    mode=$(field "$device" developerMode)
+    host=$(field "$device" developerIP)
+    me=$(mac_ip "$TV")
+    status=""
+    if [ -z "$device" ]; then
+      now=off
+    elif [ "$mode" != 1 ]; then
+      now=mode
+    else
+      status=$("$CLI" --tv "$TV" status 2>&1)
+      if printf '%s' "$status" | grep -q 'sdb banner:'; then
+        printf '%s\n' "$status" >> "$LOG"
+        return
+      fi
+      now=restart
+      [ "$host" = "$me" ] || now=address
+    fi
+    if [ "$now" != "$last" ]; then
+      last=$now
+      mark "WAITING $now developerMode=$mode developerIP=$host mac=$me"
+      [ -n "$status" ] && printf '%s\n' "$status" >> "$LOG"
+      case "$now" in
+        off) say "The TV isn't answering. If it's off, switch it on. I'll keep checking." ;;
+        mode) say "ON THE TV: Developer mode is off. Open Apps, then App Settings, enter 12345, switch it On and enter $me as Host PC IP. Then hold the remote's power button until the TV restarts. I'll keep checking." ;;
+        address) say "ON THE TV: it has $host as this Mac's address, but this Mac is $me. Open Apps, then App Settings, enter 12345 and change it to $me. Then hold the remote's power button until the TV restarts. I'll keep checking." ;;
+        restart) say "ON THE TV: hold the remote's power button until it goes off and comes back on. Developer mode only starts working after that. I'll keep checking." ;;
+      esac
+    fi
+    [ "$SECONDS" -lt "$until" ] || stop "the TV didn't let this Mac in"
+    if [ "$now" = off ]; then
+      moved=$(find_tv)
+      [ -n "$moved" ] && TV=$moved
+    fi
+    sleep 3
+  done
+}
+
+# Where the installer keeps the ordinary certificate of this TV.
+certificate_folder() {
+  "$CLI" --tv "$TV" certs 2>/dev/null < /dev/null | sed -n 's/^Certificates for .* already exist in \(.*\) (use --force.*$/\1/p' | head -1
+}
+
+partner_certificate() {
+  local folder set try code answer
+  folder=$(certificate_folder)
+  if [ -z "$folder" ] || [ ! -f "$folder/author.p12" ]; then
+    mark "PARTNER no ordinary certificate to start from"
+    return 1
+  fi
+  set="$PARTNER_HOME/.config/aerotizen/certs/$(basename "$folder")"
+  if [ -f "$set/distributor.p12" ] && cmp -s "$folder/author.p12" "$set/author.p12"; then
+    mark "PARTNER already there"
+    return 0
+  fi
+  if [ ! -x "$PARTNER" ]; then
+    if ! echo "$PARTNER_ARCHIVE_SHA  $PARTNER_ARCHIVE" | shasum -a 256 -c - >/dev/null 2>&1 || ! tar -xzf "$PARTNER_ARCHIVE" partner-certificate; then
+      mark "PARTNER the program is missing or damaged"
+      return 1
+    fi
+  fi
+  say "Samsung's sign-in page opens in your browser once more, for a second certificate. The TV needs it before it lets the launcher start by itself."
+  say "Sign in and agree if it asks. That's finished when the page says: Signed in. You can close this tab."
+  say "If the page gets stuck, copy the long account.samsung.com link below into Chrome."
+  for try in 1 2 3; do
+    mark "PARTNER try $try, waiting for the sign-in (5 minutes at most)"
+    # The link goes to this window only, errors also to the log.
+    "$PARTNER" "$folder" "$set" >&3 2> >(tee -a "$LOG" >&3)
+    code=$?
+    mark "PARTNER exit=$code"
+    [ "$code" = 0 ] && return 0
+    # Samsung said no, or macOS did not let it run. Asking again changes neither.
+    [ "$code" = 4 ] || [ "$code" -gt 100 ] && return 1
+    say "That didn't finish. Press Return here to open the sign-in page again, or type n and press Return to go on without it."
+    read -r answer || return 1
+    [ "$answer" = n ] && return 1
+  done
+  return 1
+}
+
+certificate() {
+  local try
+  if ! ls ~/.config/aerotizen/certs/*/distributor.p12 >/dev/null 2>&1; then
+    say "Samsung's sign-in page opens in your browser. Sign in with your Samsung account and agree if it asks."
+    say "That's finished when the page says: Signed in. You can close this tab."
+    say "If the page gets stuck, copy the long account.samsung.com link below into Chrome."
+  fi
+  for try in 1 2 3 4 5; do
+    mark "CERTIFICATE try $try, waiting for the sign-in (5 minutes at most)"
+    # The link goes to this window only, errors also to the log.
+    if "$CLI" --tv "$TV" certs >&3 2> >(tee -a "$LOG" >&3); then
+      mark "CERTIFICATE done"
+      return
+    fi
+    mark "CERTIFICATE try $try didn't finish"
+    say "That didn't finish. Press Return here to open the sign-in page again."
+    read -r _ || break
+  done
+  stop "there's no certificate for the TV"
+}
+
+install() {
+  local try
+  for try in 1 2; do
+    mark "INSTALL try $try"
+    if "$CLI" --tv "$TV" install "$PACKAGE"; then
+      mark "INSTALLED"
+      return
+    fi
+    mark "INSTALL try $try failed"
+    sleep 5
+  done
+  stop "the TV didn't take the launcher"
+}
+
+# The same with the partner certificate. The TV should take it as an update, because its author is the same.
+install_as_partner() {
+  local try reply
+  for try in 1 2 3; do
+    mark "INSTALL as partner, try $try"
+    if reply=$(HOME="$PARTNER_HOME" "$CLI" --tv "$TV" install "$PACKAGE" 2>&1); then
+      printf '%s\n' "$reply"
+      mark "INSTALLED as partner"
+      echo "$VERSION" > "$PARTNER_HOME/installed"
+      return 0
+    fi
+    printf '%s\n' "$reply"
+    mark "INSTALL as partner, try $try failed"
+    if printf '%s' "$reply" | grep -qi "different certificate\|certificate not match"; then
+      remove_old_copy || return 1
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+remove_old_copy() {
+  local until=$((SECONDS + REMOVE_SECONDS))
+  mark "WAITING for the old copy to be deleted"
+  say "ON THE TV: the old launcher has to go first, because it has the other certificate. Open Apps, then App Settings, choose AeroTizen and select Delete. I'll keep checking and then install the new one. Your launcher settings start over."
+  while [ "$SECONDS" -lt "$until" ]; do
+    if [ -n "$(info "$TV")" ] && [ "$(state "$APP")" = '?' ]; then
+      mark "DELETED"
+      return 0
+    fi
+    sleep 3
+  done
+  mark "STILL there"
+  return 1
+}
+
+installed() {
+  curl -s -m 4 "http://$TV:8001/api/v2/applications/$APP" | tr -d ' ' | grep -q "\"version\":\"$VERSION\""
+}
+# On the TV, and with the certificate that lets it start by itself.
+complete() {
+  installed && [ "$(cat "$PARTNER_HOME/installed" 2>/dev/null)" = "$VERSION" ]
+}
+
+# V on screen, R running, - closed, ? unknown to the TV, ! no answer.
+state() {
+  local reply
+  reply=$(curl -s -m 3 -w ' %{http_code}' "http://$TV:8001/api/v2/applications/$1" | tr -d ' \n')
+  case "$reply" in
+    *'"visible":true'*) echo V ;;
+    *'"running":true'*) echo R ;;
+    *'"running":false'*) echo - ;;
+    *404) echo '?' ;;
+    *) echo '!' ;;
+  esac
+}
+
+# A log the TV could not give must not replace the last good one.
+save_tv_log() {
+  local made reply
+  COUNT=$((COUNT + 1))
+  made="$SCRATCH/$COUNT.zip"
+  reply=$("$CLI" --tv "$TV" logs export --output "$made" 2>&1 | grep -iE 'TV logs|failed')
+  reply=${reply%%.*}
+  case "$reply" in
+    *collected*) mv -f "$made" tv-log.zip ;;
+    *) [ -f "$made" ] && mv -f "$made" tv-log-without-tv.zip ;;
+  esac
+  if [ "$reply" != "$SAVED" ]; then
+    SAVED=$reply
+    mark "TVLOG ${reply:-not saved}"
+  fi
+}
+
+# After an update the TV keeps running the old version's helper. From 3.7.104 on, that one makes room for the new
+# one by itself. An older one only goes when the TV restarts.
+helper_version() {
+  unzip -p tv-log.zip report.json 2>/dev/null | LC_ALL=C tr -d ' \n' | LC_ALL=C grep -o '"build":{[^}]*}' | head -1 | LC_ALL=C sed -n 's/.*"version":"\([0-9.]*\)".*/\1/p'
+}
+helper_is_new() {
+  local try found
+  for try in 1 2 3 4; do
+    sleep 12
+    save_tv_log
+    found=$(helper_version)
+    mark "HELPER ${found:-unknown}"
+    [ "$found" = "$VERSION" ] && return 0
+  done
+  return 1
+}
+
+# What the TV noted since last time, kept apart from what follows the update.
+save_old_log() {
+  local made="$SCRATCH/before.zip" reply
+  reply=$("$CLI" --tv "$TV" logs export --output "$made" 2>&1 | grep -iE 'TV logs|failed')
+  [ -f "$made" ] && mv -f "$made" tv-log-before.zip
+  mark "TVLOG before the update: ${reply:-not saved}"
+}
+
+save_reports() {
+  local until=$((SECONDS + SAVE_SECONDS)) next=$((SECONDS + 15)) device now last=""
+  while [ "$SECONDS" -lt "$until" ]; do
+    device=$(info "$TV")
+    if [ -z "$device" ]; then
+      now="the TV doesn't answer"
+    else
+      now="launcher=$(state "$APP") home=$(state com.samsung.tv.csfs) hub=$(state com.samsung.tv.home.mainhub) power=$(field "$device" PowerState)"
+    fi
+    if [ "$now" != "$last" ]; then
+      last=$now
+      mark "TV $now"
+    fi
+    if [ -n "$device" ] && [ "$SECONDS" -ge "$next" ]; then
+      save_tv_log
+      next=$((SECONDS + SAVE_TV_LOG_EVERY))
+    fi
+    sleep 4
+  done
+}
+
+# In a function, so that this file can be replaced while a window still runs it.
+main() {
+  printf '\n' >> "$LOG"
+  mark "START $(date +%Y-%m-%d) macOS $(sw_vers -productVersion 2>/dev/null) $(uname -m)"
+  say "TV launcher setup. Keep this window open. The first start can take a minute."
+
+  echo "$PACKAGE_SHA  $PACKAGE" | shasum -a 256 -c - >/dev/null 2>&1 || stop "the launcher file is damaged"
+  if [ ! -x "$CLI" ]; then
+    echo "$ARCHIVE_SHA  $ARCHIVE" | shasum -a 256 -c - >/dev/null 2>&1 || stop "the installer file is damaged"
+    tar -xzf "$ARCHIVE" aerotizen || stop "the installer couldn't be unpacked"
+  fi
+  INSTALLER=$("$CLI" --version 2>&1) || { mark "INSTALLER said: $INSTALLER"; stop "macOS didn't let the installer run"; }
+  mark "INSTALLER $INSTALLER"
+
+  say "1 of 4: Looking for your TV."
+  look_for_tv
+  MODEL=$(field "$(info "$TV")" modelName)
+  mark "FOUND $TV $MODEL"
+  say "Found it: $MODEL at $TV."
+
+  if complete; then
+    mark "ALREADY installed"
+    say "The launcher is already on the TV, so there's nothing to install."
+  else
+    say "2 of 4: Connecting to the TV."
+    connect
+    mark "CONNECTED $TV"
+    save_old_log
+    say "3 of 4: The TV's certificates."
+    certificate
+    if partner_certificate; then
+      say "4 of 4: Putting the launcher on the TV. This can take a minute or two."
+      if install_as_partner; then
+        ALONE=1
+      else
+        say "The TV didn't take it with the second certificate, so I'm using the first one. After a full restart of the TV you then have to open the launcher yourself."
+      fi
+    else
+      say "It works without the second certificate too. After a full restart of the TV you then have to open the launcher yourself."
+      say "4 of 4: Putting the launcher on the TV. This can take a minute or two."
+    fi
+    if [ -z "$ALONE" ]; then
+      install
+    fi
+    "$CLI" --tv "$TV" launch "$APP" >> "$LOG" 2>&1
+    mark "OPENED exit=$? alone=${ALONE:-0}"
+    say "The launcher is on your TV. Checking if the TV runs all of it. This takes up to a minute."
+    if helper_is_new; then
+      say "Done. Everything on the TV is up to date."
+    else
+      say "Done, with one step left. ON THE TV: hold the remote's power button until the TV goes off and comes back on. Until then, part of the old version keeps running. Afterwards, don't touch anything: the launcher opens by itself within two minutes."
+    fi
+  fi
+
+  say "Leave this window open while you try things on the TV. For an hour, it saves what the TV reports (what's on screen, inputs, on or off) in this folder for Claude. Closing the window stops that."
+  save_reports
+  mark "END"
+  say "That was an hour, so it has stopped saving. You can close this window."
+}
+main; exit

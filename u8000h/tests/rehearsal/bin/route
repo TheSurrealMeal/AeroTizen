@@ -1,0 +1,3 @@
+#!/bin/sh
+# Says which network port leads to the TV.
+echo "   route to: $3"; echo "destination: 10.0.0.0"; echo "  interface: en0"

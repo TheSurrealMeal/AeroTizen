@@ -1,0 +1,3 @@
+#!/bin/sh
+# This Mac's address, which the pretend TV has as its Host PC IP.
+[ "$2" = en0 ] && echo 127.0.0.9

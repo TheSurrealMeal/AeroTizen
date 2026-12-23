@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+# Takes the installer's place in the rehearsal. It runs the installer's own code for certificates, signing and
+# installing (cli/src), and only the connection to the TV is a stand-in. rehearse-update.sh sets CLI_SRC and HELPER.
+import base64, hashlib, html, io, json, os, re, sys, urllib.parse, urllib.request, webbrowser, zipfile
+
+sys.path.insert(0, os.environ["CLI_SRC"])
+from aerotizen import cli, signer
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+TV = "http://127.0.0.1:8001"
+DEVICE_ID = "ABCD1234EFGH5"
+VERSION = "3.2.3"
+UNSIGNED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "AeroTizen-U8000H.wgt")
+SIGNATURES = ("author-signature.xml", "signature1.xml")
+
+
+def ask_tv(path, data=None):
+    return json.loads(urllib.request.urlopen(TV + path, data).read())
+
+
+def between(tag, text):
+    return re.findall(rf"<{tag}>(.*?)</{tag}>", text, re.S)
+
+
+def certificates(signature):
+    return [x509.load_der_x509_certificate(base64.b64decode(c)) for c in between("X509Certificate", signature)]
+
+
+def check_signature(package, signature):
+    """What a TV checks: every file has the digest that was signed, and the signature belongs to the certificate."""
+    for name, digest in re.findall(r'<Reference URI="([^"#][^"]*)">.*?<DigestValue>(.*?)</DigestValue>', signature, re.S):
+        content = package.read(urllib.parse.unquote(html.unescape(name)))
+        assert base64.b64encode(hashlib.sha512(content).digest()).decode() == digest.replace("\n", ""), name
+    signed = f'<SignedInfo xmlns="{signer.DSIG}">{between("SignedInfo", signature)[0]}</SignedInfo>'
+    value = base64.b64decode(between("SignatureValue", signature)[0])
+    certificates(signature)[0].public_key().verify(value, signed.encode(), padding.PKCS1v15(), hashes.SHA512())
+
+
+def check_files(package):
+    """Signing only adds the signatures."""
+    original = zipfile.ZipFile(UNSIGNED)
+    files = [name for name in original.namelist() if not name.endswith("/")]
+    assert set(package.namelist()) == {*files, *SIGNATURES}
+    for name in files:
+        assert package.read(name) == original.read(name), name
+
+
+class Connection:
+    banner = "device::"
+    profile = b""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def duid(self):
+        return DEVICE_ID
+
+    def capability(self):
+        return {"sdk_toolpath": "/home/owner/share/tmp/sdk_tools"}
+
+    def push(self, data, destination):
+        if destination.endswith("device-profile.xml"):
+            self.profile = data
+
+    def install(self, app, data, _tool):
+        package = zipfile.ZipFile(io.BytesIO(data))
+        signatures = [package.read(name).decode() for name in SIGNATURES]
+        (author, *_), (distributor, authority, *_) = map(certificates, signatures)
+        distributor.verify_directly_issued_by(authority)
+        level = "partner" if "Partner" in authority.subject.rfc4514_string() else "public"
+        assert DEVICE_ID in str(distributor.extensions), "this certificate is for another TV"
+        assert level.encode() in self.profile, "the profile belongs to the other certificate"
+        for signature in signatures:
+            check_signature(package, signature)
+        check_files(package)
+        version = package.read("version.txt").decode().strip()
+        sent = {"version": version, "author": author.fingerprint(hashes.SHA256()).hex(), "level": level}
+        return f"app_id[{app}] install start\napp_id[{app}] {ask_tv('/_install', json.dumps(sent).encode())}\n"
+
+    def applist(self):
+        return f"app_id=DclHome001.Home app_version={ask_tv('/_state')['installed']}"
+
+
+def save_log(path):
+    build = {"commit": "0", "build_id": "0", "dirty": False, "version": os.environ["HELPER"]}
+    report = {"tv": {"state": "collected", "logs": {"records": [], "build": build}}}
+    zipfile.ZipFile(path, "w").writestr("report.json", json.dumps(report, indent=2))
+    print("Diagnostic report\nTV logs: collected. Recovery backups are excluded.")
+
+
+arguments = sys.argv[3:] if sys.argv[1] == "--tv" else sys.argv[1:]
+if arguments[0] == "--version":
+    print("aerotizen", VERSION)
+elif arguments[0] == "discover":
+    print(json.dumps({"ip": "127.0.0.1", "model": "UN55U8000H"}))
+elif arguments[0] == "launch":
+    ask_tv("/_open/" + arguments[1])
+    print("REST launch: HTTP 200 true")
+elif arguments[0] == "logs":
+    save_log(arguments[arguments.index("--output") + 1])
+else:
+    webbrowser.open = lambda _: sys.exit("an update must not ask for a sign-in")
+    cli.require_sdb = lambda _: Connection()
+    sys.argv = ["aerotizen", "--tv", "127.0.0.1", *arguments]
+    sys.exit(cli.main())
