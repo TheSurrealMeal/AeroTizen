@@ -1,7 +1,7 @@
 # AeroTizen on the 2026 Samsung U8000H
 
 This branch is an unofficial build of [AeroTizen](https://github.com/helalaou/AeroTizen) 3.7.0 for one TV, the 2026
-Samsung U8000H with Tizen 10. The current version is 3.7.106. It has all of the original's changes up to
+Samsung U8000H with Tizen 10. The current version is 3.7.107. It has all of the original's changes up to
 [d59ff50](https://github.com/helalaou/AeroTizen/commit/d59ff5067096b98b3513c51a91eb8d989cbcc3a6) from December 22, 2026.
 `main` in this fork is the original, without the changes for this TV.
 
@@ -13,6 +13,7 @@ may work on other Samsung TVs with Tizen 10, but nobody has tried that.
 - The launcher opens by itself after standby and after a restart of the TV, and comes back when you press Home in an app.
 - A PlayStation 5 that switches the TV on gets the screen. When it is switched off, the launcher comes back. Nothing
   covers a game.
+- Two helpers look after each other, because this TV ends the launcher and its helper behind an app that is open for long.
 - Updates take over without a restart of the TV, from 3.7.104 on.
 - **Settings > TV check** shows what the TV tells the launcher, in one photo. The log says more:
   [docs/diagnostics.md](../docs/diagnostics.md).
@@ -30,8 +31,9 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 | Switch the PS5 off                       | Launcher after 6 seconds, and the antenna input until then               | 3.7.105          |
 | Play on the PS5                          | Nothing covered it for 1 hour 40 minutes and for 53 minutes              | 3.7.103, 3.7.105 |
 | Press Home in Netflix or Prime Video     | Launcher after 4 to 6 seconds                                            | 3.7.101          |
+| Switch it on after hours in an app       | Antenna input and no launcher, the first time that was tried             | 3.7.105          |
 
-3.7.106 has only been on the simulated TV so far.
+3.7.107 is meant to put the last one right. Like 3.7.106, it has only been on the simulated TV so far.
 
 ## Build and test
 
@@ -50,13 +52,17 @@ This writes `AeroTizen-U8000H.wgt` and `Set up TV.command` to `build/u8000h/out`
 | `npm test`, `npm run test:components`, `npm run test:service`                                              | The project's own tests, extended for this TV                          |
 | `npx playwright test -c u8000h/tests/playwright.config.cjs`                                                | The project's browser tests with the installed Chrome                  |
 | `node u8000h/tests/simulated-tv.js build/u8000h/package/service 1 120 --real --no-boot --wakes --new-page` | 120 random evenings on a simulated U8000H, in half a minute            |
+| The same with `--ends --movies --new-start` and without `--wakes`                                          | Evenings with movies, on which the TV ends the page and the helpers    |
 | `node u8000h/tests/page-ps5.js build/u8000h/package`                                                       | The real page and helper together with a PS5. Also with `--late`       |
+| `node u8000h/tests/page-ended.js build/u8000h/package`                                                     | The real page and helpers while the TV ends one helper after the other |
 | `node u8000h/tests/page-update.js <old package> build/u8000h/package`                                      | An update without a restart. Unzip an older `.wgt` for the old package |
 | `u8000h/tests/rehearse-update.sh <old version>`                                                            | The whole setup window, with the installer's own code and a pretend TV |
 
-With 3.7.106, all of them pass. The simulated TV has more situations, such as power cuts and a TV that answers nothing
-for a while after it has started. They are listed at the top of [tests/simulated-tv.js](tests/simulated-tv.js). In eight of
-them, with 300 evenings each, it did exactly the same with 3.7.106 as with 3.7.105, which has been on the real TV.
+With 3.7.107, all of them pass. The simulated TV has more situations, such as power cuts and a TV that answers nothing
+for a while after it has started. They are listed at the top of [tests/simulated-tv.js](tests/simulated-tv.js). In nine of
+them, with 300 evenings each, 3.7.107 did as well as 3.7.106. With `--ends --movies --restarts=0.8`, a TV that starts only
+four of five helpers again, Home led back to the launcher after all 554 movies of 100 evenings. With 3.7.105 it did so
+after 295 of 567.
 
 ## Install from a Mac
 
@@ -89,6 +95,8 @@ Update `main` with GitHub's "Sync fork", then merge it into this branch. Conflic
   the page has nothing to wait for.
 - Nothing may open the launcher over a console. Where the original calls `launchSelf`, this helper goes through `reclaim`,
   which looks at the inputs first.
+- On Tizen 10, the original starts the helper with `wrt:service` first. Here that only comes when AppControl has failed.
+- What the helper reads from its private folder has to go through `createPrivateFolder`, or it can wait for ever.
 
 Then run the simulated TV with `--json` for the last version and the new one. If the numbers differ, find out why before
 the new version goes on the real TV.
@@ -99,11 +107,19 @@ The page is what you see, and only the page can switch the TV to an input. The h
 what is on screen, and opens the launcher when Samsung's Home, the antenna input or nothing is there. They talk over
 `127.0.0.1:47790`.
 
+There are two helpers with the same code, `DclHome001.Watcher` and `DclHome001.Spare`. The one that has the port does the
+work. The other one waits for the port and says every five seconds that it is there. When the TV ends one, the other one
+carries on within half a second. If the TV does not start the first one again, the other one asks for that. It keeps the
+two starts at least three minutes apart, so that the TV does not end both at the same time.
+
 | Part                                  | Where in `launcher/src`                                                                           |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | When to open the launcher             | `service/index.ts`: `tick`, `watchInput`, `openAfterStandby`, `openAfterPowerOn`, `needsLauncher` |
 | Which devices are on                  | `service/createInputMonitor.ts`                                                                   |
-| What survives a restart of the helper | `service/createWatcherSession.ts`, `service/openHomeStore.ts`                                     |
+| What survives a restart of the helper | `service/createWatcherSession.ts`, `service/openHomeStore.ts`, `service/createPrivateFolder.ts`   |
+| The second helper                     | `service/spare.ts`, `service/createCompanion.ts`                                                  |
+| Starting a helper from the page       | `services/createHomeWatcherService.ts`                                                            |
+| How long no helper was running        | `service/createLifeSign.ts`                                                                       |
 | Making room after an update           | `service/createUpdateCheck.ts`                                                                    |
 | Putting the PS5 on screen             | `services/createInputsService.ts`: `awaitConsole`, `noticeConsoles`, `openConsole`                |
 | Noticing that the TV was in standby   | `services/createHomeWatcherService.ts`                                                            |
@@ -117,6 +133,13 @@ what is on screen, and opens the launcher when Samsung's Home, the antenna input
 - For about 20 seconds after waking up, it answers slowly or not at all. Its call to open the launcher holds the helper up
   for about 2 seconds, so the page must not wait for the helper then.
 - After a restart, it starts the helper only after about 87 seconds.
+- About 40 seconds after a big app has opened, it closes the launcher page. From then on it ends the helper ten minutes
+  after each start, and starts it again within 1 to 3 seconds. In one test, that went well eleven times in a row. Another
+  time it did not, and the TV was left without a launcher. Nobody knows yet what makes the difference.
+- `wrt:service` in the page starts the helper twice: one copy that goes away when an app opens, and a second later one that
+  the TV looks after. Only the second one stays.
+- That second copy asks three times for its private folder as it starts. The second question leads to nothing and the third
+  one is answered. This is why the log of that copy was never saved before 3.7.107.
 - When a PS5 switches it on, it stays on the input that it had, or switches behind the launcher. It lists the PS5 as on
   only when the picture comes in.
 - When the PS5 is switched off, it goes to the antenna input by itself.
@@ -134,6 +157,8 @@ what is on screen, and opens the launcher when Samsung's Home, the antenna input
 - If a console loses its picture for more than 3 seconds, the launcher takes it for switched off. It gives the screen back
   when the picture returns, and waits longer from then on.
 - Just after the TV has started, Home leads back from an app only once the helper has seen that app on screen.
+- If the TV ever ends both helpers and starts neither again, the launcher has to be opened from Apps once. The TV check page
+  and the log then say since when there was no helper.
 
 ## Credits
 

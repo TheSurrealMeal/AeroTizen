@@ -9,6 +9,8 @@ const path = require("path");
 
 const CHROME = process.env.CHROME || "/usr/bin/google-chrome";
 const LAUNCHER = "DclHome001.Home";
+const MAIN = "DclHome001.Watcher";
+const SPARE = "DclHome001.Spare";
 const VIEWER = "org.tizen.tv-viewer";
 const STORE_ID = /^\d{8,}$/;
 const API_PORT = 8001;
@@ -53,11 +55,20 @@ function serveApi(tv) {
   return server.listen(API_PORT, "127.0.0.1");
 }
 
-/** Runs in the helper's own process. Messages say whether the PS5 is on, and how long the TV was in standby. */
-function runHelper(packageDir, storeDir) {
+/**
+ * Runs in the helper's own process. Messages say whether the PS5 is on, how long the TV was in standby, and by how much
+ * this helper is to feel older.
+ */
+function runHelper(packageDir, storeDir, id = MAIN) {
   let ps5IsOn = false;
-  process.on("message", ({ ps5, standbyMs }) => {
+  process.on("message", ({ olderMs, ps5, standbyMs }) => {
     ps5IsOn = ps5 === undefined ? ps5IsOn : ps5;
+    if (olderMs) {
+      const { hrtime } = process;
+      const { uptime } = os;
+      process.hrtime = () => [hrtime()[0] + olderMs / 1000, hrtime()[1]];
+      os.uptime = () => uptime() + olderMs / 1000;
+    }
     if (standbyMs) {
       // In standby, the clock and the uptime go on, and the timers do not.
       const { now } = Date;
@@ -66,8 +77,20 @@ function runHelper(packageDir, storeDir) {
       os.uptime = () => uptime() + standbyMs / 1000;
     }
   });
+  let questions = 0;
   global.tizen = {
-    filesystem: { resolve: (_, done) => done({ toURI: () => "file://" + storeDir }) },
+    filesystem: {
+      resolve(_, done) {
+        questions += 1;
+        // A helper that the TV runs by itself asks three times as it starts. On a real U8000H, the second question leads
+        // to nothing and the third one is answered. The first one may lead to nothing too.
+        if (questions > 2) done({ toURI: () => "file://" + storeDir });
+      },
+    },
+    // Only with this, the helper's IP control asks the first question.
+    messageport: {
+      requestTrustedLocalMessagePort: () => ({ addMessagePortListener: () => 1, removeMessagePortListener() {} }),
+    },
     systeminfo: {
       getCapability: (key) => (key.endsWith("platform.version") ? "10.0" : ""),
       getPropertyValue: (_, done) =>
@@ -76,24 +99,29 @@ function runHelper(packageDir, storeDir) {
           HELPER_INPUTS_MS,
         ),
     },
+    ApplicationControl: function () {},
     application: {
-      launch(id, done) {
-        process.send({ launch: id });
+      launch(app, done) {
+        process.send({ launch: app });
         setTimeout(() => done && done(), HELPER_LAUNCH_MS);
+      },
+      launchAppControl(_, service, done) {
+        process.send({ start: service });
+        done();
       },
       getCurrentApplication: () => ({ exit: () => process.exit(0) }),
     },
   };
-  require(path.join(packageDir, "service/index.js")).onStart();
+  require(path.join(packageDir, "service", id === SPARE ? "spare.js" : "index.js")).onStart();
 }
-const startHelper = (packageDir, storeDir) => fork(__filename, [packageDir, storeDir]);
+const startHelper = (packageDir, storeDir, id = MAIN) => fork(__filename, [packageDir, storeDir, id]);
 const newStore = () => fs.mkdtempSync(path.join(os.tmpdir(), "tv-store-"));
 
 /** What the helper says about itself, or null when none is running. */
-function askHelper() {
+function askHelper(path = "/", headers = {}) {
   return new Promise((resolve) => {
     http
-      .get({ host: "127.0.0.1", port: HELPER_PORT, path: "/" }, (response) => {
+      .get({ host: "127.0.0.1", port: HELPER_PORT, path, headers }, (response) => {
         let body = "";
         response.on("data", (chunk) => (body += chunk));
         response.on("end", () => resolve(JSON.parse(body)));
@@ -141,16 +169,22 @@ function pretendTizen({ antenna, apps, inputsMs, ps5, setSourceMs, viewer }) {
       getAppMetaData: () => [],
       getCurrentApplication: () => ({ getRequestedAppControl: () => null }),
       launch(id, done) {
-        if (id === viewer) window.tellTest("viewer");
+        window.tellTest(id === viewer ? "viewer" : "launch", id);
         done && done();
       },
-      launchAppControl: (_, id, done) => done && done(),
+      launchAppControl(_, id, done) {
+        window.tellTest("start helper", id);
+        done && done();
+      },
     },
   };
   // The launcher loads the TV's service module in a script tag, which Chrome does not know.
   class Service {
+    constructor(id) {
+      this.id = id;
+    }
     start() {
-      window.tellTest("start helper");
+      window.tellTest("start helper", this.id);
       return Promise.resolve();
     }
   }
@@ -191,7 +225,7 @@ async function openLauncher(packageDir, heard, requests = /home|leave|retire|mai
   return { browser, page };
 }
 
-module.exports = { LAUNCHER, askHelper, log, newStore, openLauncher, serveApi, sleep, startHelper };
+module.exports = { LAUNCHER, MAIN, SPARE, askHelper, log, newStore, openLauncher, serveApi, sleep, startHelper };
 if (require.main === module) {
   runHelper(...process.argv.slice(2));
 }

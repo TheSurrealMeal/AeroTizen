@@ -5,7 +5,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { askHelper, log, newStore, openLauncher, serveApi, sleep, startHelper } = require("./pretend-tv.js");
+const { MAIN, SPARE, askHelper, log, newStore, openLauncher, serveApi, sleep, startHelper } = require("./pretend-tv.js");
 
 const [oldPackage, newPackage] = process.argv.slice(2).map((dir) => path.resolve(dir));
 const LIMIT_MS = 15_000;
@@ -17,17 +17,18 @@ const versionOf = (dir) => fs.readFileSync(path.join(dir, "version.txt"), "utf8"
   const installed = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tv-app-")), "package");
   const store = newStore();
   const helpers = [];
-  const start = () => {
-    const helper = startHelper(installed, store);
+  const start = (id) => {
+    const helper = startHelper(installed, store, id);
     const number = helpers.push(helper);
     log("helper", number, "starts");
     helper.on("exit", (code) => log("helper", number, "ends, code", code));
   };
 
   fs.cpSync(oldPackage, installed, { recursive: true });
-  start();
+  const hasSpare = fs.existsSync(path.join(oldPackage, "service/spare.js"));
+  start(MAIN);
   await sleep(1500);
-  start();
+  start(hasSpare ? SPARE : MAIN);
   await sleep(3500);
   log("the TV runs", (await askHelper()).version);
 
@@ -35,8 +36,8 @@ const versionOf = (dir) => fs.readFileSync(path.join(dir, "version.txt"), "utf8"
   fs.cpSync(newPackage, installed, { recursive: true });
   const version = versionOf(newPackage);
   log("installed:", version);
-  const heard = (what) => {
-    if (what === "start helper") start();
+  const heard = (what, id) => {
+    if (what === "start helper") start(id);
   };
   const { browser } = await openLauncher(installed, heard, /retire/);
   for (let waited = 0; waited < LIMIT_MS; waited += 250) {
