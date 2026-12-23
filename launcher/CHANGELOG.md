@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.7.106 (2026-12-23)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Adds the 29 changes that the original made after 3.7.0, up to [d59ff50](https://github.com/helalaou/AeroTizen/commit/d59ff5067096b98b3513c51a91eb8d989cbcc3a6).
+
+
+### Features
+
+* **settings:** from the original: a Bluetooth page to pair, name and remove devices
+* **settings:** from the original: an About this TV page with the model, software, memory, storage and network
+* **launcher:** from the original: say what AeroTizen does on the About page, and in All apps how to add an app to Home
+* **launcher:** from the original: US and UK English, each with its own spelling
+
+
+### Bug Fixes
+
+* **service:** from the original: hold the boot launch while an app that the launcher opened is on screen, and return on Home even before the TV has said what type it is. This replaces the early version of that fix
+* **service:** leave a console alone that takes the screen while the boot launch is held
+* **weather:** from the original: ask two more services for the location when the first one does not give it. When none does, try again soon, as after any other failure
+* **launcher:** from the original: large app icons and wide banners fill their tile, and more streaming apps have Samsung's artwork
+* **launcher:** from the original: clearer names and hints for the app store tile, Home apps and Continue Watching
+* **settings:** make the rows of the menu a little lower, so that all pages and Samsung Home still fit without scrolling
+
 ## 3.7.105 (2026-12-22)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Based on the first evening with 3.7.104, on which a PlayStation 5 that switched the TV on got the screen each time.

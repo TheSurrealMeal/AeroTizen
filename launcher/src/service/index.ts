@@ -383,7 +383,7 @@ let cancelGuardScan: (() => void) | null = null;
 let pending: LaunchCandidate | null = null;
 let bootUntil = 0;
 let bootDone = false;
-let appOpened = false;
+let bootHeld = false; // the boot fallback waits for the watched app to leave the screen
 let bootFallback: ServiceTimer | undefined;
 let bootTimer: ServiceTimer | undefined;
 let listenRetry: ServiceTimer | undefined;
@@ -753,6 +753,7 @@ function resetHiddenTiming() {
   state.watchAt = Date.now();
 }
 function resetTracking() {
+  bootHeld = false;
   state.watched = null;
   state.seen = false;
   state.input = null;
@@ -1078,6 +1079,7 @@ function launchNow(why: string) {
 function commitLaunch(why: string) {
   stopWaking();
   state.lastLaunch = Date.now();
+  bootHeld = false;
   if (coldStart) {
     coldStart = false;
     coldLaunchAt = state.lastLaunch;
@@ -1672,8 +1674,8 @@ function comeBack(
 }
 // Open the launcher once at boot on non-Frame TVs. Frame TVs leave this to the guarded
 // watcher, so a Frame booting into Art Mode stays there. If the type never resolves, launch
-// anyway: a TV that boots to Samsung Home is worse than a rare Art interruption. Neither runs
-// once the launcher has opened an app: the TV is already in use, and a launch would cover it.
+// anyway: a TV that boots to Samsung Home is worse than a rare Art interruption. Neither may
+// cover an app the launcher has opened, so the fallback is held until that app leaves the screen.
 function bootLaunch() {
   if (bootDone || !watcherEnabled() || state.leaving) {
     return;
@@ -1681,17 +1683,23 @@ function bootLaunch() {
   bootDone = true;
   clearTimeout(bootFallback);
   const open = function () {
-    if (appOpened || !watcherEnabled() || state.leaving) {
+    if (!watcherEnabled() || state.leaving) {
       return;
     }
     if (!sessionReady) {
       bootTimer = setTimeout(open, BOOT_SESSION_RETRY_MS);
     } else if (state.guard.capability === "unknown") {
-      reclaim("boot (TV type unknown)", function () {}, launchNow);
-    } else if (canLookQuickly()) {
-      wakeAfterPowerOn();
-    } else if (!isFrame()) {
-      reclaim("boot", function () {});
+      if (state.watched) {
+        bootHeld = true;
+      } else {
+        reclaim("boot (TV type unknown)", function () {}, launchNow);
+      }
+    } else if (!isFrame() && !state.watched) {
+      if (canLookQuickly()) {
+        wakeAfterPowerOn();
+      } else {
+        reclaim("boot", function () {});
+      }
     }
   };
   bootTimer = setTimeout(open, canLookQuickly() ? 0 : Math.max(0, bootUntil - Date.now()));
@@ -1705,6 +1713,9 @@ function permitted() {
     return true;
   }
   if (state.guard.capability !== "frame") {
+    if (bootHeld) {
+      return true;
+    }
     block("TV capability unknown");
     return false;
   }
@@ -2058,10 +2069,13 @@ function tick() {
   if (state.leaving || busy || pending || restoring || !sessionReady) {
     return;
   }
-  if (tickAt < bootUntil || tickAt < lookAgainAt) {
+  // Follow an app that the launcher opened at once, even before the TV type is known, so Home pressed meanwhile is
+  // noticed. An app from before a restart of this service has already been looked at, and waits like everything else.
+  const openedApp = launcherReported && !!state.watched;
+  if ((tickAt < bootUntil && !openedApp) || tickAt < lookAgainAt) {
     return;
   }
-  if (!permitted() || appsUnknown()) {
+  if ((!permitted() && !(state.guard.capability === "unknown" && openedApp)) || appsUnknown()) {
     return;
   }
   if (wokeAt) {
@@ -2194,6 +2208,16 @@ function tick() {
   function valid() {
     return !finished && watcherEnabled() && !state.leaving && epoch === state.epoch && number === scanNumber;
   }
+  function scanBeforeBootFallback(cb: (value: AppSnapshot) => void, options?: SnapshotOptions) {
+    scan(function (result) {
+      // An app can become visible during the scan. Confirm an empty result before opening.
+      if (valid() && result.complete && result.visible === null) {
+        scan(cb, options);
+      } else {
+        cb(result);
+      }
+    }, options);
+  }
   // `known` is a fresh answer about the watched app, so a slow TV is not asked twice.
   function checkScreen(known?: AppStatus) {
     appStatus(SELF, function (me, unavailable) {
@@ -2214,6 +2238,7 @@ function tick() {
       // The launcher stays on screen for a moment after opening an app; keep that watch until the
       // app has had time to cover it. A real return to the launcher resets it through /home.
       if (now - state.watchAt >= WATCH_COVER_GRACE_MS) {
+        bootHeld = false;
         state.watched = null;
         state.seen = false;
         resetWatchedTiming();
@@ -2277,12 +2302,29 @@ function tick() {
           noteStatus(id, watched);
         } else if (state.seen) {
           state.watchedHiddenSince = state.watchedHiddenSince || Date.now();
-          if (!isFrame()) {
+          if (!isFrame() && state.guard.capability !== "unknown") {
             checkNextApp(id);
             return;
           }
           if (Date.now() - state.watchedHiddenSince >= watchedHiddenGrace()) {
-            reclaim("home pressed in " + id, done);
+            const reason = "home pressed in " + id;
+            if (state.guard.capability !== "unknown") {
+              reclaim(reason, done);
+            } else if (bootHeld) {
+              // A TV shortcut can replace the watched app while the boot fallback waits.
+              scanBeforeBootFallback(
+                function (result) {
+                  if (valid() && (result.complete || result.visible) && !standAside(result, id, true)) {
+                    reclaim(reason, done);
+                  } else {
+                    done();
+                  }
+                },
+                { ids: state.apps.indexOf(id) < 0 ? state.apps.concat(id) : state.apps },
+              );
+            } else {
+              done();
+            }
             return;
           }
         } else if (watched.running) {
@@ -2324,15 +2366,19 @@ function tick() {
     } else if (isWaking() && canLookQuickly()) {
       options = { ids: likelyApps(""), limitMs: WAKE_PATIENCE_MS, parallel: MAX_PARALLEL_AFTER_STANDBY };
     }
-    scan(function (result) {
+    const scanInventory = state.guard.capability === "unknown" ? scanBeforeBootFallback : scan;
+    scanInventory(function (result) {
       if (!valid()) {
         done();
         return;
       }
       // A failed status reads as "not running" except on Frame TVs, where any gap blocks a
       // relaunch. The TV's API can stall for seconds while Samsung Home loads.
+      // While the TV type is unknown, a partial scan can identify a visible app.
+      // Wait for a complete scan before using it to open AeroTizen.
+      const allowPartial = !isFrame() && (state.guard.capability !== "unknown" || result.visible !== null);
       const undecided = isUndecided(result, state.hiddenSince);
-      const covered = (result.complete || !isFrame()) && !undecided && !standAside(result);
+      const covered = (result.complete || allowPartial) && !undecided && !standAside(result);
       // Scans that hit their deadline are logged by snapshot() as scan-timeout.
       const tookMs = Date.now() - scanAt;
       if (!result.timedOut && tookMs >= SLOW_SCAN_MS) {
@@ -2711,10 +2757,6 @@ export const onStart = () => {
       } catch (e) {
         /* Ignore malformed diagnostics. */
       }
-    }
-    // Also counted while the Home mode is still loading: the first app can open before it does.
-    if (pathname === "/watch") {
-      appOpened = true;
     }
     if (["/home", "/leave", "/watch"].indexOf(pathname) >= 0) {
       launcherReported = true;

@@ -23,6 +23,22 @@ const FORECAST_FIELDS =
 const REFRESH_INTERVAL_MS = 20 * 60 * 1000;
 const RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000] as const;
 
+// Free IP location services, tried in order until one answers. ipapi.co now often answers
+// browsers with a bot check instead of JSON, so automatic weather needs a fallback.
+const numeric = (value: unknown) => (typeof value === "string" && value.trim() ? Number(value) : value);
+const IP_LOCATIONS: readonly { url: string; read: (data: Record<string, unknown>) => unknown }[] = [
+  { url: "https://ipapi.co/json/", read: (data) => data },
+  {
+    url: "https://get.geojs.io/v1/ip/geo.json",
+    // GeoJS sends coordinates as strings.
+    read: (data) => ({ ...data, latitude: numeric(data.latitude), longitude: numeric(data.longitude) }),
+  },
+  {
+    url: "https://ipwho.is/",
+    read: (data) => (data.success === false ? null : { ...data, timezone: record(data.timezone)?.id ?? data.timezone }),
+  },
+];
+
 interface WeatherOptions {
   readonly fetch: boolean;
   readonly geo: WeatherLocation | null;
@@ -244,10 +260,33 @@ export const createWeatherService = ({
         automaticRequests,
       );
     };
+    const locate = (index: number) => {
+      const service = IP_LOCATIONS[index];
+      if (!service) {
+        failed();
+        return;
+      }
+      requestJSON(
+        service.url,
+        (data) => {
+          if (!current()) {
+            return;
+          }
+          const found = record(data);
+          const geo = found ? service.read(found) : null;
+          if (locationCoordinates(geo)) {
+            forecast(geo);
+          } else {
+            locate(index + 1);
+          }
+        },
+        automaticRequests,
+      );
+    };
     if (opt.geo) {
       forecast(opt.geo);
     } else {
-      requestJSON("https://ipapi.co/json/", forecast, automaticRequests);
+      locate(0);
     }
   };
   // The TV stops timers in standby, and its network needs a moment after that. Without this, the weather
