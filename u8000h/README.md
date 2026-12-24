@@ -24,21 +24,21 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 
 ## On the real TV
 
-| What you do                              | What happens                                                             | Seen with        |
-| ---------------------------------------- | ------------------------------------------------------------------------ | ---------------- |
-| Switch the TV off and on with the remote | Launcher after 3 to 4 seconds                                            | 3.7.102          |
-| Restart the TV                           | Antenna input, then the launcher by itself after 1 minute 20 seconds     | 3.7.104          |
-| Wake the TV with the PS5                 | 10 to 15 seconds of black screen, a moment of the launcher, then the PS5 | 3.7.105          |
-| Switch the PS5 off                       | Launcher after 6 seconds, and the antenna input until then               | 3.7.105          |
-| Play on the PS5                          | Nothing covered it for 1 hour 40 minutes and for 53 minutes              | 3.7.103, 3.7.105 |
-| Press Home in Netflix or Prime Video     | Launcher after 4 to 6 seconds                                            | 3.7.101          |
-| Switch it on after hours in YouTube      | Antenna input and no launcher                                            | 3.7.105, 3.7.107 |
+| What you do                                                  | What happens                                                             | Seen with        |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------ | ---------------- |
+| Switch the TV off and on with the remote                     | Launcher after 3 to 4 seconds                                            | 3.7.102          |
+| Restart the TV                                               | Antenna input, then the launcher by itself after 1 minute 20 seconds     | 3.7.104          |
+| Wake the TV with the PS5                                     | 10 to 15 seconds of black screen, a moment of the launcher, then the PS5 | 3.7.105          |
+| Switch the PS5 off                                           | Launcher after 6 seconds, and the antenna input until then               | 3.7.105          |
+| Play on the PS5                                              | Nothing covered it for 1 hour 40 minutes and for 53 minutes              | 3.7.103, 3.7.105 |
+| Press Home in Netflix or Prime Video                         | Launcher after 4 to 6 seconds                                            | 3.7.101          |
+| Press Home after almost 3 hours in an app                    | Launcher after 13 seconds                                                | 3.7.108          |
+| Switch it on after hours in YouTube                          | Antenna input and no launcher                                            | 3.7.105, 3.7.107 |
+| Switch it on after a night off, with an app on screen before | Launcher by itself, 10 seconds after the TV woke up                      | 3.7.108          |
 
-3.7.108 is meant to put the last one right. On the real TV, it closed the launcher page 20 seconds after an app had opened.
-Its first long evening and night are still to come. Its idea was tried before that, with 3.7.107 and a computer that closed
-the page behind YouTube. Four minutes later the TV ended one helper, and three minutes after that the other one. Each time
-the remaining one took over within a second, and the TV started the first one again. After an hour of YouTube, Home led back
-to the launcher in about 7 seconds.
+So 3.7.108 has put this right for one night so far. It closes the launcher page 20 seconds after an app has opened. After
+that, the TV ended both helpers every ten minutes for three and a half hours, and one of them was working again within 3
+seconds each time. With 3.7.107, the page had stayed open, and the TV had ended all three at once and started none again.
 
 ## Build and test
 
@@ -175,8 +175,11 @@ anew. Behind a console, Live TV or Samsung's Home, the page stays open.
 - If a console loses its picture for more than 3 seconds, the launcher takes it for switched off. It gives the screen back
   when the picture returns, and waits longer from then on.
 - Just after the TV has started, Home leads back from an app only once the helper has seen that app on screen.
+- After an installation, the TV starts both helpers at the same moment, so it also ends them together every ten minutes. As
+  long as that lasts, the second one is no protection, and only the TV's own restart helps. It has worked every time.
 - If the TV ever ends both helpers and starts neither again, the launcher has to be opened from Apps once. The TV check page
   and the log then say since when there was no helper.
+- After hours in an app, the TV is slow, and the launcher takes twice as long to come back.
 
 ## Credits
 
