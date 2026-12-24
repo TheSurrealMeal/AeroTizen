@@ -56,6 +56,10 @@ interface AppSnapshot {
   visible: string | null;
 }
 
+type VisibleApp = AppSnapshot & { visible: string };
+
+const hasVisibleApp = (result: AppSnapshot): result is VisibleApp => result.visible !== null;
+
 interface SnapshotOptions {
   /** Instead of all installed apps. */
   readonly ids?: readonly string[];
@@ -163,6 +167,13 @@ declare const require: {
 
 const object = (value: unknown): ApiReply | null =>
   value !== null && typeof value === "object" ? (value as ApiReply) : null;
+const parseObject = (text: string) => {
+  try {
+    return object(JSON.parse(text));
+  } catch (e) {
+    return null;
+  }
+};
 const errorMessage = (value: unknown) => {
   const message = object(value)?.message;
   return typeof message === "string" ? message : undefined;
@@ -335,7 +346,9 @@ const API_REQUEST_TIMEOUT_MS = 1500;
 const MAX_API_REPLY_CHARACTERS = 65536;
 const LAUNCH_COOLDOWN_MS = 2000;
 const LAUNCH_PATIENCE_MS = 8000; // how long the TV can take to say that the launcher opened
-const COLD_LAUNCH_MS = 8000; // after a power-on the launcher has to start first, on a TV that is still busy
+const PAGE_START_MS = 15000; // a launcher page that was closed starts first, which took 9 seconds after 3 hours in an app
+const PAGE_LOST_MS = 4000; // by then it runs, or the TV has dropped the launch
+const PAGE_START_POLL_MS = 500; // the TV has enough to do meanwhile
 const ART_FRESH_TIMEOUT_MS = 2500; // longest a fresh Art Mode read waits for its reply (see createArtMode)
 const SCAN_WATCHDOG_MS = 5000; // three questions in a row, each with its own API_REQUEST_TIMEOUT_MS
 const WAKING_WATCHDOG_MS = 9500; // the same with WAKING_REPLY_MS
@@ -444,7 +457,8 @@ let coldStart = false;
 let standbySince = 0;
 // The apps that it has not asked about since then.
 let unasked: readonly string[] = [];
-let coldLaunchAt = 0;
+let pageRuns = false; // the launcher page, as far as the TV or the page itself has said since it was last opened
+let pageStartsSince = 0; // since when the launcher page has been starting anew, or 0
 // When the launcher was last opened, until the TV says that it did so or that it could not.
 let launchingSince = 0;
 let giveBackNumber = 0;
@@ -568,7 +582,8 @@ const pageCloser = createPageCloser({
     return (
       !!state.watched &&
       state.watched !== SELF &&
-      state.seen &&
+      // The TV does not say whether an app that it does not know is on screen.
+      (state.seen || !!unknownIds[state.watched]) &&
       !state.watchedHiddenSince &&
       !state.leaving &&
       !state.standby &&
@@ -924,13 +939,7 @@ function get(path: string, cb: (value: ApiReply | null, unavailable: boolean) =>
           finish(null, false);
           return;
         }
-        let value: ApiReply | null = null;
-        try {
-          value = object(JSON.parse(body));
-        } catch (e) {
-          /* Invalid data blocks a relaunch. */
-        }
-        finish(value, false);
+        finish(parseObject(body), false); // Invalid data blocks a relaunch.
       });
     });
     req.on("error", function () {
@@ -959,6 +968,7 @@ function closeLauncher() {
     }
     answered = true;
     const closed = status === HTTP_STATUS.ok;
+    pageRuns = pageRuns && !closed;
     record("closed", (closed ? "closed" : "the TV did not close") + " the launcher behind " + app, {
       name: "app.visibility",
       data: { action: "leave", app_id: SELF, status: closed ? "confirmed" : "failed", reason: "off", code: status },
@@ -997,6 +1007,14 @@ function appStatus(id: string, cb: (value: AppStatus | null, unavailable: boolea
   const askedAt = Date.now();
   return get(SAMSUNG_APPLICATIONS_PATH + encodeURIComponent(id), function (value, unavailable) {
     const status = isAppStatus(value) ? value : null;
+    if (status && id === SELF) {
+      pageRuns = status.running;
+      const isLost = !pageRuns && !launchingSince && askedAt - state.lastLaunch >= PAGE_LOST_MS;
+      pageStartsSince = isLost ? 0 : pageStartsSince;
+    }
+    if (unavailable && usesStoreIds() && !STORE_ID.test(id)) {
+      unknownIds[id] = true;
+    }
     tvLog.app(id, status, unavailable, Date.now() - askedAt, isFollowed(id));
     if (status?.visible && id !== SELF && (SAMSUNG_HOME_IDS as readonly string[]).indexOf(id) < 0) {
       launcherView.hearPage(false);
@@ -1094,9 +1112,6 @@ function snapshot(cb: (value: AppSnapshot) => void, options: SnapshotOptions = {
       } else {
         result.complete = false;
       }
-      if (unavailable && usesStoreIds() && !STORE_ID.test(id)) {
-        unknownIds[id] = true;
-      }
       result.running[id] = !!(value && value.running);
       if (value) {
         noteStatus(id, value);
@@ -1192,14 +1207,17 @@ function watchedHiddenGrace() {
   }
   return usesStoreIds() && Date.now() - watchedSince < NEW_APP_MS ? NEW_APP_HIDDEN_GRACE_MS : WATCHED_HIDDEN_GRACE_MS;
 }
+// A second launch would make the page load from the beginning, because it has not finished loading.
+function isPageStarting() {
+  return !!pageStartsSince && !shownSinceReturn && Date.now() - pageStartsSince < PAGE_START_MS;
+}
 function launchNow(why: string) {
   if (!watcherEnabled() || state.leaving) {
     return;
   }
-  const startingUp = !shownSinceReturn && Date.now() - coldLaunchAt < COLD_LAUNCH_MS;
   // A second launch that comes in late can cover an app that somebody opened meanwhile.
   const launching = Date.now() - launchingSince < LAUNCH_PATIENCE_MS;
-  if (startingUp || launching || Date.now() - state.lastLaunch < LAUNCH_COOLDOWN_MS) {
+  if (isPageStarting() || launching || Date.now() - state.lastLaunch < LAUNCH_COOLDOWN_MS) {
     return;
   }
   commitLaunch(why);
@@ -1208,9 +1226,11 @@ function commitLaunch(why: string) {
   stopWaking();
   state.lastLaunch = Date.now();
   bootHeld = false;
-  if (coldStart) {
+  if (coldStart || !pageRuns) {
+    // The TV has to start the page before it can show the launcher.
     coldStart = false;
-    coldLaunchAt = state.lastLaunch;
+    pageRuns = false;
+    pageStartsSince = state.lastLaunch;
   }
   state.watched = null;
   state.seen = false;
@@ -1219,8 +1239,10 @@ function commitLaunch(why: string) {
   shownSinceReturn = false;
   record("launch", why, LAUNCH_EVENTS[why]);
   launchingSince = state.lastLaunch;
+  const freeMb = freeMemoryMb() ?? undefined;
   function refused(e: unknown) {
     launchingSince = 0;
+    pageStartsSince = 0;
     record("refused", "the TV refused to open the launcher: " + errorMessage(e), {
       name: "app.launch_failed",
       data: { action: "home", app_id: SELF, error: object(e)?.name, message: errorMessage(e) },
@@ -1234,7 +1256,7 @@ function commitLaunch(why: string) {
         launchingSince = 0;
         state.lastLaunch = Date.now(); // what the TV said about the screen until now is out of date
         state.last = "relaunched: " + why;
-        diagnostics.record("app.launch_accepted", { action: "home", app_id: SELF });
+        diagnostics.record("app.launch_accepted", { action: "home", app_id: SELF, line: freeMb });
       },
       function (e?: { message?: string } | null) {
         state.last = "relaunch failed: " + (e && e.message);
@@ -1401,59 +1423,100 @@ function reclaim(why: string, done: () => void, launch: (why: string) => void = 
     answered();
   });
 }
-// Somebody can open an app with its button while the launcher is on its way. The TV then shows that app for a
-// moment, until the launcher covers it. So look for that, and open the app again.
+// Somebody can open an app with its button while the launcher is on its way. The TV then shows that app until the
+// launcher covers it. So look for that. A launcher that is still starting is closed again, and after one that has come
+// up, the app is opened again.
 function giveBack() {
   if (!canLookQuickly()) {
     return;
   }
   const number = ++giveBackNumber;
-  const startedAt = Date.now();
-  const ids = state.apps.filter(hasRemoteButton);
-  let opened: string | null = null;
-  function active() {
-    return number === giveBackNumber && watcherEnabled() && Date.now() - startedAt < GIVE_BACK_MS;
+  const buttonApps = state.apps.filter(hasRemoteButton);
+  let until = 0;
+  let found: VisibleApp | null = null;
+  let closing = false;
+  function ask(ids: readonly string[], answered: (result: AppSnapshot) => void) {
+    snapshot(
+      function (result) {
+        if (number === giveBackNumber) {
+          answered(result);
+        }
+      },
+      { ids: ids, limitMs: GIVE_BACK_MS, parallel: ids.length },
+    );
+  }
+  function lookLater() {
+    setTimeout(look, isPageStarting() ? PAGE_START_POLL_MS : GIVE_BACK_POLL_MS);
   }
   function look() {
-    if (active() && !opened && !shownSinceReturn) {
-      snapshot(
-        function (result) {
-          opened = opened || result.visible;
-          setTimeout(look, GIVE_BACK_POLL_MS);
-        },
-        { ids: ids, limitMs: GIVE_BACK_MS, parallel: ids.length },
-      );
+    if (!until || isPageStarting()) {
+      until = Date.now() + GIVE_BACK_MS;
+    }
+    if (number !== giveBackNumber || !watcherEnabled() || Date.now() >= until) {
+      return;
+    }
+    if (!found) {
+      if (!shownSinceReturn) {
+        ask(buttonApps, findApp);
+      }
+      return;
+    }
+    if (shownSinceReturn) {
+      openAgain(found.visible);
+      return;
+    }
+    if (closing) {
+      ask([SELF, found.visible], checkClosed);
+      return;
+    }
+    if (isPageStarting() && pageRuns) {
+      closing = standAside(found, null, true);
+      closeLauncher();
+    }
+    setTimeout(look, GIVE_BACK_POLL_MS);
+  }
+  function findApp(result: AppSnapshot) {
+    if (hasVisibleApp(result)) {
+      found = result;
+      look();
+    } else {
+      lookLater();
     }
   }
-  function open() {
-    if (!active()) {
-      return;
+  // Closing a launcher that has just come up can leave Samsung's Home or an input on screen instead of the app.
+  function checkClosed(result: AppSnapshot) {
+    const isClosed = result.answered[SELF] && !result.running[SELF];
+    pageStartsSince = isClosed ? 0 : pageStartsSince;
+    if (!isClosed && result.visible !== SELF) {
+      lookLater();
+    } else if (found && result.visible !== found.visible) {
+      openAgain(found.visible);
     }
-    const appId = opened && REMOTE_BUTTON_APPS[opened];
-    if (!opened || !appId || !shownSinceReturn) {
-      setTimeout(open, GIVE_BACK_POLL_MS);
-      return;
-    }
-    giveBackNumber += 1;
-    invalidate("app launch requested");
-    resetTracking();
-    state.watched = opened;
-    state.watchAt = Date.now();
-    watchedSince = state.watchAt;
-    tvLog.forget(opened);
-    record("returned", "gave the screen back to " + opened, {
-      name: "handoff.accepted",
-      data: { action: "watch", app_id: opened },
-    });
-    tizen.application.launch(
-      appId,
-      function () {},
-      function () {},
-    );
-    saveSession();
   }
   look();
-  setTimeout(open, GIVE_BACK_POLL_MS);
+}
+function openAgain(id: string) {
+  const appId = REMOTE_BUTTON_APPS[id];
+  if (!appId) {
+    return;
+  }
+  giveBackNumber += 1;
+  invalidate("app launch requested");
+  resetTracking();
+  state.watched = id;
+  state.watchAt = Date.now();
+  watchedSince = state.watchAt;
+  tvLog.forget(id);
+  record("returned", "gave the screen back to " + id, {
+    name: "handoff.accepted",
+    data: { action: "watch", app_id: id },
+  });
+  tizen.application.launch(
+    appId,
+    function () {},
+    function () {},
+  );
+  saveSession();
 }
 // This TV can say what is on screen, so after standby a few questions are enough.
 function canLookQuickly() {
@@ -2405,6 +2468,11 @@ function tick() {
       state.hiddenSince = now;
     }
     state.selfVisible = false;
+    if (isPageStarting()) {
+      lookAgainAt = now + PAGE_START_POLL_MS;
+      done();
+      return;
+    }
     const byOwnScreen = isSettling() && shownSinceReturn && !ownScreenSeen;
     const settling = now - state.hiddenSince < hiddenGrace() || (now - state.watchAt < APP_GRACE_MS && !byOwnScreen);
     // Frame waits out the grace period even for a watched app; other TVs check it at once.
@@ -2744,6 +2812,7 @@ const COMPANION_NEWS: Readonly<Record<CompanionNews, { event: string; text: (nam
   accepted: { event: "service.launch_accepted", text: (name) => "the TV starts the " + name },
   asked: { event: "service.launch_requested", text: (name) => "asked the TV for the " + name },
   gone: { event: "service.unavailable", text: (name) => "the " + name + " is gone" },
+  moved: { event: "service.duplicate", text: (name) => "the " + name + " starts anew, to be ended at another time" },
   ready: { event: "service.ready", text: (name) => "the " + name + " is there" },
   refused: { event: "service.start_failed", text: (name) => "the TV did not start the " + name },
 };
@@ -2788,7 +2857,15 @@ function sayHello() {
     };
     http
       .get(options, function (res) {
-        res.on("data", function () {});
+        let body = "";
+        res.on("data", function (chunk) {
+          body += chunk;
+        });
+        res.on("end", function () {
+          if (parseObject(body)?.start_anew === true) {
+            leave("asked to start anew");
+          }
+        });
       })
       .on("error", function () {});
   } catch (e) {
@@ -2854,16 +2931,16 @@ function openLifeSign() {
     true,
   );
 }
-// Ends this process, because another version of it is installed by now.
 function retire() {
+  leave("another version is installed, so this helper makes room for it");
+}
+// Ends this process. The TV or the other helper starts it again.
+function leave(why: string) {
   if (retiring) {
     return;
   }
   retiring = true;
-  record("retired", "another version is installed, so this helper makes room for it", {
-    name: "service.exit",
-    data: { action: "apply" },
-  });
+  record("retired", why, { name: "service.exit", data: { action: "apply" } });
   setTimeout(function () {
     onExit();
     try {
@@ -2972,11 +3049,9 @@ export const onStart = () => {
       return;
     }
     if (pathname === HOME_WATCHER_PATHS.companion) {
-      if (isHelperRole(query.role)) {
-        companion?.hear(query.role, Number(query.ms) || 0);
-      }
+      const startAnew = isHelperRole(query.role) && !!companion?.hear(query.role, Number(query.ms) || 0);
       res.writeHead(HTTP_STATUS.ok, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end("{}");
+      res.end(JSON.stringify({ start_anew: startAnew }));
       return;
     }
     if (["/home", "/leave", "/watch"].indexOf(pathname) >= 0) {
@@ -3031,8 +3106,10 @@ export const onStart = () => {
       }
     }
     if (PAGE_REPORTS[pathname] !== undefined) {
+      pageRuns = true;
       launcherView.hearPage(PAGE_REPORTS[pathname]);
       shownSinceReturn = shownSinceReturn || !!PAGE_REPORTS[pathname];
+      pageStartsSince = shownSinceReturn ? pageStartsSince : 0; // it has loaded, but something else is on screen
     }
     if (pathname === "/inputs") {
       inputs.learn(readInputReport(query.list));

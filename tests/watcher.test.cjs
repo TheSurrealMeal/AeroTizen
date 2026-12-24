@@ -156,7 +156,8 @@ function harness(options = {}) {
         timer(
           () => {
             const id = decodeURIComponent(path.slice("/api/v2/applications/".length));
-            if (!options.keepsOpen) statuses.set(id, { running: false, visible: false });
+            if (!(typeof options.keepsOpen === "function" ? options.keepsOpen() : options.keepsOpen))
+              statuses.set(id, { running: false, visible: false });
             callback(Object.assign(new EventEmitter(), { statusCode: 200, resume() {} }));
           },
           answerMs,
@@ -167,7 +168,8 @@ function harness(options = {}) {
     get(options, callback) {
       const req = new EventEmitter();
       if (options.port === WATCHER_PORT) {
-        hellos.push({ at: clock, path: options.path });
+        const answer = (body) => respond({ options, callback }, { status: 200, body });
+        hellos.push({ at: clock, path: options.path, answer });
         return req;
       }
       const item = { options, callback, req, replied: false };
@@ -285,6 +287,21 @@ function harness(options = {}) {
           launches.push({ at: clock, id });
           if (options.launchError) {
             failure(options.launchError);
+            return;
+          }
+          if (options.pageStart && id === SELF && !statuses.get(SELF).running) {
+            const { acceptedMs = 0, shownMs } = options.pageStart; // the TV closed the page before
+            const start = () => {
+              statuses.set(SELF, { running: true, visible: false });
+              success();
+            };
+            const appear = () => {
+              if (!statuses.get(SELF).running) return;
+              show(SELF);
+              control("/home");
+            };
+            timer(start, acceptedMs, 0);
+            timer(appear, shownMs, 0);
             return;
           }
           if (options.launchMs) {
@@ -2501,6 +2518,105 @@ test("an app opened while the launcher is on its way gets the screen back", () =
   );
 });
 
+// A page that was closed behind an app. It needed 11.6 seconds on a real U8000H after three hours in that app.
+const homeFromNetflix = (options) => {
+  const h = inNetflix({ pageStart: { shownMs: 11000 }, ...options });
+  assert.equal(h.statuses.get(SELF).running, false);
+  h.show();
+  while (h.launches.length === 1) h.advance(100);
+  return h;
+};
+
+test("a launcher that has to start anew is opened once, and the TV is asked little meanwhile", () => {
+  const h = homeFromNetflix();
+  h.advance(5000);
+  const { length } = h.requests;
+  h.advance(5000);
+  assert.ok(h.requests.length - length <= 60, `${h.requests.length - length} questions in 5 seconds`);
+  assert.equal(h.statuses.get(SELF).visible, false);
+  h.advance(60000);
+  assert.equal(h.launches.length, 2, "a second opening makes the page load from the beginning");
+  assert.equal(h.statuses.get(SELF).visible, true);
+});
+
+test("a launcher that the TV has not started, or that something else covers, is opened again", () => {
+  const dropped = homeFromNetflix({ pageStart: { shownMs: 3600000 } });
+  dropped.statuses.set(SELF, { running: false, visible: false });
+  dropped.advance(3500);
+  assert.equal(dropped.launches.length, 2);
+  dropped.advance(2000);
+  assert.equal(dropped.launches.length, 3);
+
+  const covered = homeFromNetflix({ pageStart: { shownMs: 3600000 } });
+  covered.advance(3000);
+  covered.control("/hidden"); // so it has loaded
+  covered.advance(2500);
+  assert.equal(covered.launches.length, 3);
+
+  const stuck = homeFromNetflix({ pageStart: { shownMs: 3600000 } });
+  stuck.advance(14000);
+  assert.equal(stuck.launches.length, 2);
+  stuck.advance(3000);
+  assert.equal(stuck.launches.length, 3);
+});
+
+test("an app opened with its button while the launcher starts anew keeps the screen", () => {
+  const storeIds = { "9Ur5IzDKqV.TizenYouTube": YOUTUBE };
+  const h = homeFromNetflix({ storeIds });
+  const { length } = h.closings;
+  h.advance(3000);
+  h.show(YOUTUBE);
+  h.advance(60000);
+  assert.equal(h.closings.length, length + 1, "the launcher would cover it");
+  assert.equal(h.launches.length, 2);
+  assert.equal(h.statuses.get(YOUTUBE).visible, true);
+
+  const leaves = homeFromNetflix({ storeIds });
+  leaves.advance(3000);
+  leaves.show(YOUTUBE);
+  leaves.advance(6000);
+  leaves.show();
+  leaves.advance(5000);
+  assert.deepEqual([leaves.launches.length, leaves.launches.at(-1).id], [3, SELF], "Home in it opens the launcher");
+
+  const slow = homeFromNetflix({ storeIds, pageStart: { acceptedMs: 5000, shownMs: 11000 } });
+  slow.advance(1000);
+  slow.show(YOUTUBE);
+  slow.advance(3500);
+  assert.equal(slow.closings.length, length, "there is nothing to close yet");
+  slow.advance(1000);
+  assert.equal(slow.closings.length, length + 1);
+  slow.advance(60000);
+  assert.equal(slow.launches.length, 2);
+});
+
+test("an app opened while the launcher starts anew gets the screen back when the TV shows something else", () => {
+  const storeIds = { "9Ur5IzDKqV.TizenYouTube": YOUTUBE };
+  let keepsOpen = false;
+  const anyway = homeFromNetflix({ storeIds, keepsOpen: () => keepsOpen });
+  keepsOpen = true;
+  anyway.show(YOUTUBE);
+  anyway.advance(10000);
+  assert.equal(anyway.launches.length, 2);
+  anyway.advance(60000);
+  assert.deepEqual(
+    anyway.launches.slice(2).map(({ id }) => id),
+    ["9Ur5IzDKqV.TizenYouTube"],
+    "the launcher came up although the TV was asked to close it",
+  );
+
+  const late = homeFromNetflix({ storeIds });
+  const { length } = late.closings;
+  late.show(YOUTUBE);
+  while (late.closings.length === length) late.advance(50);
+  late.show(); // the launcher had just come up, and nothing is left when it closes
+  late.advance(60000);
+  assert.deepEqual(
+    late.launches.slice(2).map(({ id }) => id),
+    ["9Ur5IzDKqV.TizenYouTube"],
+  );
+});
+
 test("Home does not wait for apps that cannot open by themselves", () => {
   const h = tizen10();
   h.control("/apps?ids=" + [NETFLIX, YOUTUBE, ...SLOW_APPS].join(","));
@@ -3057,6 +3173,58 @@ test("the second helper says that it is there, takes over and starts the first o
   assert.equal(h.services.length, 1);
 });
 
+// After an installation, a U8000H started both at the same moment. It then ended both at once every ten minutes.
+test("the second helper starts anew when the TV would end both at the same time", () => {
+  const together = (seconds, apartMs = 0, role = "spare") => {
+    const h = tizen10();
+    const startedAt = h.now() - 64000;
+    const told = [];
+    for (let i = 0; i < seconds; i += 5) {
+      const age = h.now() - startedAt;
+      if (h.control("/companion?role=" + role + "&ms=" + (age + apartMs)).start_anew) told.push(age);
+      h.advance(5000);
+    }
+    return { h, told };
+  };
+  const { h, told } = together(130);
+  assert.deepEqual(told, [184000], "so that this one can start it again three minutes before it ends itself");
+  hello(h, 60);
+  assert.equal(h.state().spare, "ready");
+  assert.equal(h.services.length, 0, "the TV has started it again by itself");
+  const lines = h.control("/check").history.map(({ detail }) => detail);
+  assert.ok(lines.includes("the spare helper starts anew, to be ended at another time"));
+
+  const missing = together(125).h;
+  missing.advance(35000);
+  assert.equal(missing.services.length, 0);
+  missing.advance(15000);
+  assert.equal(missing.services.length, 1, "the TV has not started it again by itself");
+
+  assert.deepEqual(together(1300).told, [184000, 784000], "a helper that does not listen is not told all the time");
+  assert.equal(together(130, 601000).told.length, 1, "started ten minutes before, and also ended at the same time");
+  assert.equal(together(130, 115000).told.length, 1);
+  for (const apartMs of [125000, 475000]) assert.equal(together(1300, apartMs).told.length, 0, "far enough apart");
+  assert.equal(together(1300, 0, "main").told.length, 0, "a copy of this one");
+});
+
+test("a helper that waits ends itself when the working one tells it to start anew", () => {
+  const h = harness({ capability: false, platform: "10.0", version: "3.7.109", portInUse: true });
+  h.api.runAsSpare();
+  h.api.onStart();
+  for (const body of [{}, { start_anew: false }, "?"]) {
+    h.advance(6000);
+    h.hellos.at(-1).answer(body);
+  }
+  h.advance(6000);
+  assert.equal(h.exits.length, 0);
+  h.hellos.at(-1).answer({ start_anew: true });
+  h.advance(3000);
+  assert.equal(h.exits.length, 1);
+  const { length } = h.hellos;
+  h.advance(30000);
+  assert.equal(h.hellos.length, length);
+});
+
 test("only the helper that has the port writes the log", () => {
   let taken = true;
   const saved = [];
@@ -3183,6 +3351,26 @@ test("behind an app the launcher page is closed, so that the TV does not take th
   older.show(NETFLIX);
   older.advance(3600000);
   assert.equal(older.closings.length, 0, "an older TV");
+});
+
+// The TV answers 404 for it, so nobody knows whether it is on screen. It can end everything behind such an app too.
+test("the launcher page is also closed behind an app that the TV does not know", () => {
+  const h = tizen10();
+  h.advance(20000);
+  h.control("/watch?id=ab12CD34ef.Crave");
+  h.control("/hidden");
+  h.show();
+  h.advance(60000);
+  assert.equal(h.closings.length, 1);
+  assert.equal(h.launches.length, 1);
+  assert.equal(h.state().watched, "ab12CD34ef.Crave");
+
+  const failed = tizen10();
+  failed.advance(20000);
+  failed.control("/watch?id=ab12CD34ef.Crave");
+  failed.show(SELF); // the app did not open
+  failed.advance(60000);
+  assert.equal(failed.closings.length, 0, "the launcher is on screen");
 });
 
 test("the launcher page stays open when an app does not keep the screen", () => {

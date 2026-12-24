@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.7.109 (2026-12-24)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. With 3.7.108, the launcher was there after a long evening and a night. But the TV had started both services at the same moment after the installation, so it also ended both at the same moment, every ten minutes for two hours. And after almost three hours in an app, the launcher took 13 seconds to come back.
+
+
+### Bug Fixes
+
+* **service:** when the TV would end both services at almost the same time, the one that waits starts anew a few minutes later. From then on, one of them is always there to take over
+* **service:** ask the TV only once to open a launcher that it has to start anew, and ask it little else until the launcher is on screen. A second request makes the page load from the beginning
+* **service:** close a launcher that is still starting when somebody opens an app with its button on the remote. It covered the app until now. If it comes up all the same, the app is opened again, also when the launcher took longer than five seconds
+* **service:** close the launcher page also behind an app that the TV does not know, so that it does not take both services with it
+* **service:** log how much memory was free when the launcher was opened
+
 ## 3.7.108 (2026-12-23)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. With 3.7.107, the TV ended the launcher and both services at the same moment behind YouTube, and nothing brought the launcher back. The launcher page was still open behind the app then. After it had been closed from a computer, the same TV ended only one service at a time and started it again, and the other one took over within a second.

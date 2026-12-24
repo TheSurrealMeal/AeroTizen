@@ -95,9 +95,12 @@ restarts of the service. In an export they use these fields:
 | Device that had only dropped its signal, so it gets more time from then on | `watcher.checking` | `action: hdmi`, `status: failed`, `line`: port |
 | What the TV itself is set to, as the launcher page reads it | `watcher.capability` | `action: hdmi` with `line`: port, or `action: live_tv`, and `status: accepted` |
 | Service that makes room for another version | `service.exit` | `action: apply` |
+| The other one of the two services is there, or gone | `service.ready`, `service.unavailable` | `mode`: `hold` for the second one, `watcher` for the first one. `code`: seconds |
+| The TV is asked to start it | `service.launch_requested`, `service.launch_accepted`, `service.start_failed` | `mode` as above, `code`: which try |
+| It is told to start anew, because the TV would end both at almost the same time | `service.duplicate` | `mode` as above, `code`: seconds between the two |
 | App that runs in the background as the TV wakes up | `watcher.checking` | `action: watch`, `status: unconfirmed`, `app_id`, `line`: 1 Netflix, 2 Prime Video, 3 Disney+, 4 YouTube, `code`: milliseconds since it was first seen |
 | Slow list of apps | `watcher.checking` | `action: list`, `status`, `code`: milliseconds, `line`: answered, `column`: asked |
-| Launcher opened, or refused | `app.launch_accepted`, `app.launch_failed` | The launcher's `app_id` |
+| Launcher opened, or refused | `app.launch_accepted`, `app.launch_failed` | The launcher's `app_id`. `line`: megabytes of memory that were free just before |
 | Why it was opened | `watcher.launch` | `reason`. `on`: the TV was switched on. `off`: the device behind the open input was switched off |
 | App opened while the launcher was on its way, then given back | `handoff.accepted` | `action: watch`, `app_id` |
 
