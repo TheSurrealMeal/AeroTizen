@@ -34,10 +34,11 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 | Press Home in Netflix or Prime Video     | Launcher after 4 to 6 seconds                                            | 3.7.101          |
 | Switch it on after hours in YouTube      | Antenna input and no launcher                                            | 3.7.105, 3.7.107 |
 
-3.7.108 is meant to put the last one right. It has only been on the simulated TV so far, but its idea was tried on the
-real one: with 3.7.107 and YouTube on screen, a computer closed the launcher page. Four minutes later the TV ended one
-helper, and three minutes after that the other one. Each time the remaining one took over within a second, and the TV
-started the first one again. After an hour of YouTube, Home led back to the launcher in about 7 seconds.
+3.7.108 is meant to put the last one right. On the real TV, it closed the launcher page 20 seconds after an app had opened.
+Its first long evening and night are still to come. Its idea was tried before that, with 3.7.107 and a computer that closed
+the page behind YouTube. Four minutes later the TV ended one helper, and three minutes after that the other one. Each time
+the remaining one took over within a second, and the TV started the first one again. After an hour of YouTube, Home led back
+to the launcher in about 7 seconds.
 
 ## Build and test
 
