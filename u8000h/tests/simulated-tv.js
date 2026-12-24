@@ -17,6 +17,9 @@
 //   --page-stays=0.3      with this chance, the TV leaves the launcher page open behind an app, but frozen. Later it ends the
 //                 page and every helper at once and starts nothing again, like a real U8000H behind YouTube
 //   --one-process         the helpers share one process, so the TV always ends them together
+//   --same-start          the TV starts both helpers at the same moment, like a real U8000H after an installation
+//   --cold-page   a launcher page that was closed takes seconds until it is on screen, and longer after an hour in an app.
+//                 A second launch meanwhile makes it load from the beginning, as in Tizen's web runtime
 //   --movies      mostly apps that stay open for up to two hours, and the TV switched off with one on screen
 //   --new-start   the page of 3.7.107 or later, which starts a helper another way and waits for the spare one first
 //   --no-cec-on   the TV does not switch by itself to a PS5 that comes on while the launcher is on screen
@@ -79,6 +82,8 @@ const ENDS = flags.includes("--ends"),
   NEWSTART = flags.includes("--new-start"),
   STAYS = Number(flag("page-stays", "0")),
   ONEPROCESS = flags.includes("--one-process"),
+  SAMESTART = flags.includes("--same-start"),
+  COLDPAGE = flags.includes("--cold-page"),
   FROZENAFTER = 10000,
   MOVIES = flags.includes("--movies");
 const MAIN = "DclHome001.Watcher",
@@ -181,6 +186,7 @@ function evening(seed, stats) {
   const tv = {
     power: "on",
     screen: { kind: "home" },
+    under: { kind: "home" },
     bootId: seed * 1000,
     bootAt: 0,
     hdmi: {
@@ -244,6 +250,7 @@ function evening(seed, stats) {
       at(span(2, 60), () => page("/hidden"));
     if (screen.kind === "hdmi") tv.source = screen.id;
     else if (screen.kind === "tv") tv.source = "TV";
+    if (tv.screen.kind === "app" && mono - tv.since > 3600000) tv.tired = mono + 60000;
     if (screen.kind === "hdmi" && screen.id === 1 && tv.hdmi[1].on) tv.ps5At = mono;
     tv.screen = screen;
     tv.since = mono;
@@ -387,7 +394,10 @@ function evening(seed, stats) {
       if (SELFSAYS === "unknown") return null;
       if (SELFSAYS === "never") return { running: true, visible: false };
       if (SELFSAYS === "always") return { running: true, visible: true };
-      return { running: tv.pageAlive, visible: tv.power === "on" && tv.screen.kind === "launcher" };
+      return {
+        running: tv.pageAlive || !!tv.pageStarts,
+        visible: tv.power === "on" && tv.screen.kind === "launcher",
+      };
     }
     if (OTHERS.includes(id)) return { running: false, visible: false };
     if (STORE.includes(id)) return { running: tv.running.has(id), visible: appVisible(id) };
@@ -438,7 +448,9 @@ function evening(seed, stats) {
               stats.closed = (stats.closed || 0) + 1;
               if (shown) stats.closedOnScreen = (stats.closedOnScreen || 0) + 1;
               tv.pageAlive = false;
+              tv.pageStarts = null;
               endPageCopies(100);
+              if (shown) show(chance(0.5) ? tv.under : { kind: "home" }, "the launcher has been closed");
               cb(Object.assign(new EventEmitter(), { statusCode: 200, resume() {} }));
             },
             p,
@@ -454,7 +466,7 @@ function evening(seed, stats) {
               const to = tv.owner;
               if (!to || to.dead) return req.emit("error", new Error("refused"));
               const res = new EventEmitter();
-              const end = () => (cb(res), res.emit("end"));
+              const end = (body) => (cb(res), res.emit("data", body), res.emit("end"));
               to.server.handler({ method: "GET", url: o.path, headers: {} }, { writeHead() {}, end });
             },
             p,
@@ -480,43 +492,39 @@ function evening(seed, stats) {
                     ? span(180, 410)
                     : span(10, 55)
                   : span(4, 60);
-        at(
-          1,
-          () =>
-            at(
-              slow,
-              () => {
-                if (gone || mono < tv.silent) return;
-                if (REQ) note("      ←", o.path.slice(8));
-                const res = new EventEmitter();
-                let body,
-                  code = 200;
-                if (o.path === "/api/v2/")
-                  body = {
-                    device: {
-                      FrameTVSupport: "false",
-                      PowerState: tv.power === "on" ? "on" : "standby",
-                      modelName: "UN55U8000H",
-                    },
-                  };
-                else {
-                  const id = decodeURIComponent(o.path.split("/").pop()),
-                    s = status(id);
-                  if (s) body = Object.assign({ id }, s);
-                  else {
-                    code = 404;
-                    body = {};
-                  }
-                }
-                res.statusCode = code;
-                cb(res);
-                res.emit("data", JSON.stringify(body));
-                res.emit("end");
+        const receive = (code, body) => {
+          if (gone) return;
+          if (REQ) note("      ←", o.path.slice(8));
+          const res = Object.assign(new EventEmitter(), { statusCode: code });
+          cb(res);
+          res.emit("data", JSON.stringify(body));
+          res.emit("end");
+        };
+        // The TV answers what is true then, also when something holds up the helper, which reads the answer later.
+        const answer = () => {
+          if (gone || mono < tv.silent) return;
+          let body,
+            code = 200;
+          if (o.path === "/api/v2/")
+            body = {
+              device: {
+                FrameTVSupport: "false",
+                PowerState: tv.power === "on" ? "on" : "standby",
+                modelName: "UN55U8000H",
               },
-              p,
-            ),
-          p,
-        );
+            };
+          else {
+            const id = decodeURIComponent(o.path.split("/").pop()),
+              s = status(id);
+            if (s) body = Object.assign({ id }, s);
+            else {
+              code = 404;
+              body = {};
+            }
+          }
+          at(0, () => receive(code, body), p);
+        };
+        at(1, () => at(slow, answer), p);
         return req;
       },
       createServer(handler) {
@@ -628,6 +636,7 @@ function evening(seed, stats) {
         },
       },
       application: {
+        getCurrentApplication: () => ({ exit: () => endsItself(p) }),
         launchAppControl(control, id, ok) {
           at(span(20, 100), () => ok(), p);
           if (APPCONTROL === "works") tvStarts(id);
@@ -667,8 +676,9 @@ function evening(seed, stats) {
           at(
             REAL ? (mono < tv.groggy ? span(700, 2300) : span(300, 900)) : span(80, 700),
             () => {
-              onLaunch();
-              ok && ok();
+              const wait = onLaunch() || 0;
+              if (wait) at(wait, () => ok && ok(), p);
+              else ok && ok();
             },
             p,
           );
@@ -729,7 +739,7 @@ function evening(seed, stats) {
         (fn, ms) => later(fn, ms, true),
         clear,
         tizen,
-        { hrtime: () => [Math.floor(mono / 1000), 0], arch: "arm" },
+        { hrtime: () => [Math.floor(mono / 1000), 0], arch: "arm", exit: () => endsItself(p) },
       );
       return m.exports;
     };
@@ -770,6 +780,18 @@ function evening(seed, stats) {
       tvLooks(s, s.p);
     });
   };
+  const startsAgain = (id) => {
+    if ((ASKED === "breaks" && service(id).asked) || !chance(RESTARTS)) {
+      stats.notRestarted = (stats.notRestarted || 0) + 1;
+      note("   and it does not start it again");
+    } else tvStarts(id, span(800, 2500));
+  };
+  const endsItself = (p) => {
+    if (p.dead) return;
+    kill(p, "by itself");
+    stats.left = (stats.left || 0) + 1;
+    startsAgain(p.id);
+  };
   const tvLooks = (s, p) =>
     at(600000, () => {
       if (p.dead) return;
@@ -778,11 +800,9 @@ function evening(seed, stats) {
       for (const c of ONEPROCESS ? tv.copies.filter((x) => x.kind !== "page") : [p]) {
         kill(c, "by the TV after ten minutes without the launcher page");
         stats.ended = (stats.ended || 0) + 1;
-        if ((ASKED === "breaks" && service(c.id).asked) || !chance(RESTARTS)) {
-          stats.notRestarted = (stats.notRestarted || 0) + 1;
-          note("   and it does not start it again");
-        } else tvStarts(c.id, span(800, 2500));
+        startsAgain(c.id);
       }
+      if (!tv.copies.some((x) => x.kind !== "page")) stats.nobody = (stats.nobody || 0) + 1;
     });
   // `wrt:service` starts one copy that goes away with the launcher, and has the TV start one that stays.
   const pageStarts = (id) => {
@@ -938,9 +958,15 @@ function evening(seed, stats) {
     if (!OLD) at(auto && NEWPAGE ? 400 : 4000, once);
   };
   // --- what a relaunch means for the person watching
+  // Measured on a real U8000H: the TV needs 1 to 2 seconds until the page runs its first script, and 9 after three hours
+  // in an app. The page then loads for 1 to 2 seconds. Until the first script, a second launch gets no answer.
+  const startAnew = () => {
+    const tired = mono < (tv.tired || 0),
+      groggy = REAL && mono < tv.groggy;
+    if (tired) return span(3000, 8000);
+    return groggy ? span(1000, 2500) : span(600, 1300);
+  };
   const onLaunch = () => {
-    const s = tv.screen,
-      k = s.kind;
     stats.launches++;
     if (BLOCK && REAL && mono < tv.groggy) {
       const ms = span(1500, 3000);
@@ -952,6 +978,23 @@ function evening(seed, stats) {
       note("!! launch in standby");
       return;
     }
+    if (!COLDPAGE || tv.pageAlive || tv.screen.kind === "launcher") return appear();
+    const again = tv.pageStarts;
+    if (again) {
+      note("   a second launch, so the page loads from the beginning");
+      stats.reloads = (stats.reloads || 0) + 1;
+    }
+    const start = (tv.pageStarts = { ready: again ? Math.max(again.ready, mono) : mono + startAnew() });
+    at(start.ready - mono + span(1300, 2200), () => {
+      if (tv.pageStarts !== start) return;
+      tv.pageStarts = null;
+      if (tv.power === "on") appear();
+    });
+    return again && start.ready - mono;
+  };
+  const appear = () => {
+    const s = tv.screen,
+      k = s.kind;
     const inUse = k === "app" || k === "unknown" || k === "tv" || (k === "hdmi" && tv.hdmi[s.id] && tv.hdmi[s.id].on);
     if (inUse && !tv.expected) {
       const kind = k === "hdmi" ? "hdmi" + s.id : k;
@@ -964,7 +1007,9 @@ function evening(seed, stats) {
       note("!!!! COVERED", scr(), "after", tv.lastUser, "service:", JSON.stringify(brief()));
     } else if (k === "launcher") stats.redundant = (stats.redundant || 0) + 1;
     if (TRACE && HIST) note("   hist", JSON.stringify(brief()));
-    if (k !== "launcher") show({ kind: "launcher" }, "watcher");
+    if (k === "launcher") return;
+    tv.under = s;
+    show({ kind: "launcher" }, "watcher");
   };
   const brief = () => {
     let b;
@@ -1695,6 +1740,7 @@ function evening(seed, stats) {
     awaitLauncher(20000, "power-on, settled");
   };
   at(1, () => {});
+  if (SAMESTART) for (const id of [MAIN, SPARE]) tvStarts(id, 1000);
   coldBoot();
   if (!ENDS) churn();
   const n = 6 + Math.floor(r() * 10);
@@ -1784,9 +1830,10 @@ else {
   }
   if (stats.ended)
     console.log(
-      `Helpers ended by the TV: ${stats.ended}, not started again by it: ${stats.notRestarted || 0}, page asked for one: ${stats.starts || 0}`,
+      `Helpers ended by the TV: ${stats.ended}, of them with no other one left: ${stats.nobody || 0}, ended by themselves: ${stats.left || 0}, not started again by the TV: ${stats.notRestarted || 0}, page asked for one: ${stats.starts || 0}`,
     );
   if (stats.together) console.log("Page and helpers ended at once, and none started again:", stats.together);
+  if (stats.reloads) console.log("Page made to load again before it was on screen:", stats.reloads);
   if (stats.closed)
     console.log(`Page closed by the helper: ${stats.closed}, of them on screen: ${stats.closedOnScreen || 0}`);
   if (stats.wrongApp) console.log("Opened an app nobody asked for:", stats.wrongApp);

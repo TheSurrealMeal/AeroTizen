@@ -1,6 +1,7 @@
 // The TV ends the helpers behind the launcher, one after the other, and never starts one again by itself. The real page and
 // the real helpers have to keep going all the same. Then an app covers the launcher: the helper has to close the page, and
-// to open it again when Home is pressed.
+// to open it again when Home is pressed. Last, the TV starts both helpers at the same moment, as after an installation: one
+// of them has to end itself, once.
 // usage: node u8000h/tests/page-ended.js build/u8000h/package
 // It says OK or WRONG for every step, and ends with an error if anything was wrong.
 "use strict";
@@ -24,6 +25,7 @@ const OLDER_MS = 200_000; // a helper starts the other one three minutes after i
 const LIMIT_MS = 30_000;
 const SHORT_LOOK_MS = 10_000; // into an app and back, without a new start of the launcher
 const SETTLE_MS = 4_000;
+const HELLOS_MS = 12_000; // two of the calls with which a helper that waits says that it is there
 const NAMES = { [MAIN]: "main", [SPARE]: "spare" };
 let wrong = 0;
 
@@ -116,6 +118,19 @@ let wrong = 0;
   const returns = opened.length;
   tv.screen = "nothing";
   await expect("Home opens the launcher again", async () => opened.length > returns);
+
+  for (const id of [MAIN, SPARE]) if (running[id]) await end(id);
+  await Promise.all([MAIN, SPARE].map(start));
+  await expect("both helpers have started at the same moment", both);
+  const helpers = Object.values(running);
+  helpers.forEach((helper) => helper.send({ olderMs: OLDER_MS }));
+  await expect("the one that waits ends itself", async () => helpers.some(({ exitCode }) => exitCode === 0));
+  await start([MAIN, SPARE].find((id) => !running[id]));
+  await expect("the TV has started it again", both);
+  await sleep(HELLOS_MS);
+  const goesOn = helpers.filter(({ exitCode }) => exitCode === null).length === 1 && (await both());
+  log(goesOn ? "OK:" : "WRONG:", "after that, both stay");
+  wrong += goesOn ? 0 : 1;
   Object.values(running).forEach((helper) => helper && helper.kill());
   api.close();
   process.exit(wrong ? 1 : 0);
