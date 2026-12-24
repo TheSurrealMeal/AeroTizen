@@ -82,7 +82,9 @@ restarts of the service. In an export they use these fields:
 | HDMI device | `watcher.capability` | `action: hdmi`, `line`: port, `reason`: `on` or `off`, `status: confirmed` for a console. `status: unavailable` alone: the service cannot read inputs |
 | TV power | `watcher.capability` | `action: status`, `reason`. With `code`: woke after that many seconds in standby |
 | Launcher misreported | `watcher.capability` | The launcher's `app_id`, `status: unconfirmed` |
-| Service started | `service.start` | `code`: seconds since the TV was switched on |
+| Service started | `service.start` | `code`: seconds since the TV was switched on, `line`: process ID |
+| No service was running until this one started | `service.exit` | `code`: seconds that the TV was on meanwhile, `duration_ms`: since the last sign of the one before, `line`: megabytes of memory that were free then, `status: confirmed` if the TV had asked it to stop |
+| Launcher page closed behind an app, or the TV did not do it | `app.visibility` | The launcher's `app_id`, `action: leave`, `status: confirmed` or `failed`, `code`: HTTP status of the TV's answer |
 | Carried on after a restart | `service.ready` | `action` with `app_id` or `line` |
 | Input on screen, input left | `handoff.accepted`, `watcher.unwatched` | `action: hdmi`, `line`: port, `reason` |
 | App opened elsewhere | `watcher.blocked` | `reason: another app is active`, `app_id` |

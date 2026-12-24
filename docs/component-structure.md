@@ -293,6 +293,7 @@ The background runtime builds from `launcher/src/service/` into ES5 CommonJS in
 and `onExit` exports. `spare.ts` is the entry of a second service that runs the same code
 and waits for the port. `createCompanion` lets the two look after each other, and
 `createPrivateFolder` asks the TV once for the folder of everything that they save.
+On Tizen 10, `createPageCloser` has the TV close the launcher page behind an app.
 `createArtMode` owns the lazy loopback WebSocket transport,
 correlated status queries, bounded buffers and cancellation. `createHomeMode`
 owns routing receipts and transitions; `openHomeStore` keeps atomic rename and

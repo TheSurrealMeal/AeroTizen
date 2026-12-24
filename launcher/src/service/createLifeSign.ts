@@ -13,6 +13,8 @@ export interface LifeClock {
   awakeMs(): number;
   /** The kernel's ID for this power-on, or null when it is not readable. */
   bootId(): string | null;
+  /** Memory that the TV has left for apps, or null when it does not say. */
+  freeMemoryMb(): number | null;
   now(): number;
 }
 
@@ -21,18 +23,26 @@ export interface LifeGap {
   readonly at: number;
   /** How long the TV has been awake since then. */
   readonly awakeMs: number;
+  /** What the TV had left for apps at that time. */
+  readonly freeMemoryMb: number | null;
   /** The TV asked that helper to stop, instead of just ending it. */
   readonly stopped: boolean;
 }
 
 // The TV ends a helper without a word. The time of its last sign of life is the only trace that it leaves.
-export const createLifeSign = (storage: HomePreference | null, { awakeMs, bootId, now }: LifeClock) => {
+export const createLifeSign = (storage: HomePreference | null, { awakeMs, bootId, freeMemoryMb, now }: LifeClock) => {
   let beatAt: number | null = null;
   const write = (stopped: boolean) => {
     try {
       storage?.setValue(
         LIFE_SIGN_KEY,
-        JSON.stringify({ at: now(), awake_ms: Math.round(awakeMs()), boot_id: bootId(), stopped }),
+        JSON.stringify({
+          at: now(),
+          awake_ms: Math.round(awakeMs()),
+          boot_id: bootId(),
+          free_mb: freeMemoryMb(),
+          stopped,
+        }),
       );
     } catch {
       // Only the log misses something.
@@ -57,7 +67,15 @@ export const createLifeSign = (storage: HomePreference | null, { awakeMs, bootId
           return null;
         }
         const since = awakeMs() - last.awake_ms;
-        return since < GAP_MS ? null : { at: last.at, awakeMs: since, stopped: last.stopped === true };
+        const free = last.free_mb;
+        return since < GAP_MS
+          ? null
+          : {
+              at: last.at,
+              awakeMs: since,
+              freeMemoryMb: typeof free === "number" ? free : null,
+              stopped: last.stopped === true,
+            };
       } catch {
         return null;
       }

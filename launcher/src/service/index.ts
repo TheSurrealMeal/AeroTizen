@@ -22,6 +22,7 @@ import type { IpControlServiceHost } from "./createIpControl";
 import { createLauncherView } from "./createLauncherView";
 import type { LifeGap } from "./createLifeSign";
 import { createLifeSign, LIFE_SIGN_FILENAME, MAX_LIFE_SIGN_CHARACTERS } from "./createLifeSign";
+import { createPageCloser } from "./createPageCloser";
 import { createPrivateFolder } from "./createPrivateFolder";
 import { createTvLog, inputPort } from "./createTvLog";
 import { createUpdateCheck } from "./createUpdateCheck";
@@ -310,6 +311,7 @@ const SESSION_WAIT_MS = 5000;
 const SESSION_SAVE_DELAY_MS = 100;
 const MILLISECONDS_PER_SECOND = 1000;
 const NANOSECONDS_PER_MILLISECOND = 1000000;
+const BYTES_PER_MEGABYTE = 1024 * 1024;
 const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
 const BOOT_ID = /^[a-f0-9-]{36}$/;
 const PLATFORM_VERSION_KEY = "http://tizen.org/feature/platform.version";
@@ -557,6 +559,27 @@ const launcherView = createLauncherView(
     });
   },
 );
+const pageCloser = createPageCloser({
+  ask: function (done) {
+    appStatus(SELF, done);
+  },
+  close: closeLauncher,
+  isBehindApp: function () {
+    return (
+      !!state.watched &&
+      state.watched !== SELF &&
+      state.seen &&
+      !state.watchedHiddenSince &&
+      !state.leaving &&
+      !state.standby &&
+      !isWaking() &&
+      watcherEnabled()
+    );
+  },
+  now: function () {
+    return Date.now();
+  },
+});
 
 function uptimeSeconds() {
   try {
@@ -598,6 +621,21 @@ function monotonicMs() {
     return seconds * MILLISECONDS_PER_SECOND + nanoseconds / NANOSECONDS_PER_MILLISECOND;
   } catch (e) {
     return Date.now();
+  }
+}
+// Once, the TV ended both helpers at the same moment. The same number for both would mean that they share a process.
+function processId() {
+  try {
+    return process.pid;
+  } catch (e) {
+    return undefined;
+  }
+}
+function freeMemoryMb() {
+  try {
+    return Math.round(require("os").freemem() / BYTES_PER_MEGABYTE);
+  } catch (e) {
+    return null;
   }
 }
 const loadedAt = monotonicMs();
@@ -910,6 +948,47 @@ function get(path: string, cb: (value: ApiReply | null, unavailable: boolean) =>
     clearTimeout(timer);
     req?.destroy();
   };
+}
+// The TV's API closes an app on DELETE. On a real U8000H, that leaves the launcher's helpers alone.
+function closeLauncher() {
+  const app = state.watched;
+  let answered = false;
+  function done(status?: number) {
+    if (answered) {
+      return;
+    }
+    answered = true;
+    const closed = status === HTTP_STATUS.ok;
+    record("closed", (closed ? "closed" : "the TV did not close") + " the launcher behind " + app, {
+      name: "app.visibility",
+      data: { action: "leave", app_id: SELF, status: closed ? "confirmed" : "failed", reason: "off", code: status },
+    });
+  }
+  try {
+    const req = http.request(
+      {
+        host: LOOPBACK_HOST,
+        port: SAMSUNG_API_PORT,
+        path: SAMSUNG_APPLICATIONS_PATH + encodeURIComponent(SELF),
+        method: "DELETE",
+        agent: false,
+        headers: { Connection: "close" },
+      },
+      function (res) {
+        res.resume();
+        done(res.statusCode);
+      },
+    );
+    req.on("error", function () {
+      done();
+    });
+    req.setTimeout(API_REQUEST_TIMEOUT_MS, function () {
+      req.destroy();
+    });
+    req.end();
+  } catch (e) {
+    done();
+  }
 }
 function isFollowed(id: string) {
   return id === SELF || id === state.watched || (SAMSUNG_HOME_IDS as readonly string[]).indexOf(id) >= 0;
@@ -2115,8 +2194,11 @@ function tick() {
     return;
   }
   lifeSign?.beat();
-  if (platformVersion() >= BACKGROUND_RULES_PLATFORM && !state.standby && !isWaking()) {
-    companion?.look();
+  if (platformVersion() >= BACKGROUND_RULES_PLATFORM) {
+    if (!state.standby && !isWaking()) {
+      companion?.look();
+    }
+    pageCloser.look();
   }
   watchInput();
   if (state.leaving || busy || pending || restoring || !sessionReady) {
@@ -2735,6 +2817,7 @@ function recordGap(gap: LifeGap | null) {
     status: gap.stopped ? "confirmed" : "unconfirmed",
     code: seconds,
     duration_ms: Date.now() - gap.at,
+    line: gap.freeMemoryMb ?? undefined,
   });
   state.guard.history.push({
     at: gap.at,
@@ -2743,6 +2826,7 @@ function recordGap(gap: LifeGap | null) {
       "no helper from here on, for " +
       Math.round(seconds / SECONDS_PER_MINUTE) +
       " min with the TV on" +
+      (gap.freeMemoryMb === null ? "" : ", " + gap.freeMemoryMb + " MB were free") +
       (gap.stopped ? ". The TV had stopped it" : ""),
   });
   state.guard.history.sort(byTime);
@@ -2757,7 +2841,12 @@ function openLifeSign() {
       settleLifeSign = function () {
         storage?.settle?.();
       };
-      lifeSign = createLifeSign(storage, { awakeMs: monotonicMs, bootId: bootId, now: Date.now });
+      lifeSign = createLifeSign(storage, {
+        awakeMs: monotonicMs,
+        bootId: bootId,
+        freeMemoryMb: freeMemoryMb,
+        now: Date.now,
+      });
       recordGap(lifeSign.gap());
     },
     LIFE_SIGN_FILENAME,
@@ -2850,6 +2939,7 @@ export const onStart = () => {
   const uptime = uptimeSeconds();
   diagnostics.record("service.start", {
     code: uptime === null ? undefined : Math.round(uptime),
+    line: processId(),
     mode: role === "spare" ? "hold" : "watcher",
   });
   note(
@@ -2859,8 +2949,9 @@ export const onStart = () => {
       (uptime === null ? "" : ", TV on for " + Math.round((uptime / SECONDS_PER_MINUTE) * 10) / 10 + " min"),
   );
   try {
-    disposeIpControl = require("./ip-control")(typeof tizen !== "undefined" ? tizen : null, (event, data) =>
-      diagnostics.record(event, data),
+    disposeIpControl = require("./ip-control")(
+      tizenHost && { messageport: tizenHost.messageport, filesystem: storageHost?.filesystem },
+      (event, data) => diagnostics.record(event, data),
     );
   } catch (error) {
     diagnostics.record("ip_control.start_failed", {

@@ -17,6 +17,7 @@ const serviceModules = Object.fromEntries(
     "createInputMonitor",
     "createLauncherView",
     "createLifeSign",
+    "createPageCloser",
     "createPrivateFolder",
     "createTvLog",
     "createUpdateCheck",
@@ -143,7 +144,26 @@ function harness(options = {}) {
     res.emit("end");
     item.replied = true;
   }
+  const closings = [];
   const http = {
+    // The TV closes an app.
+    request({ method, path }, callback) {
+      assert.equal(method, "DELETE");
+      closings.push({ at: clock, path });
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      req.end = () =>
+        timer(
+          () => {
+            const id = decodeURIComponent(path.slice("/api/v2/applications/".length));
+            if (!options.keepsOpen) statuses.set(id, { running: false, visible: false });
+            callback(Object.assign(new EventEmitter(), { statusCode: 200, resume() {} }));
+          },
+          answerMs,
+          0,
+        );
+      return req;
+    },
     get(options, callback) {
       const req = new EventEmitter();
       if (options.port === WATCHER_PORT) {
@@ -205,7 +225,7 @@ function harness(options = {}) {
           );
       if (name === "./ip-control") {
         if (options.ipControlLoadError) throw options.ipControlLoadError;
-        return () => {};
+        return (host) => options.ipControl?.(host);
       }
       if (name === "./artmode")
         return (config) => {
@@ -349,6 +369,7 @@ function harness(options = {}) {
     hellos,
     services,
     servers,
+    closings,
     launches,
     statuses,
     advance,
@@ -2649,6 +2670,7 @@ test("everything the helper logs survives the filter of a log report", () => {
       event + " " + JSON.stringify(wanted),
     );
   has("app.visibility", { status: "confirmed", reason: "on" });
+  has("app.visibility", { action: "leave", app_id: SELF, status: "confirmed", code: 200 });
   has("app.visibility", { status: "unconfirmed", app_id: SELF });
   has("app.visibility", { status: "unavailable", app_id: SAMSUNG_HOME, action: "samsung_home", line: 1 });
   has("watcher.capability", { action: "hdmi", line: 1, reason: "on", status: "confirmed" });
@@ -3058,6 +3080,7 @@ test("only the helper that has the port writes the log", () => {
 test("a helper whose first question about its folder leads to nothing still works and writes its log", () => {
   let questions = 0;
   let writes = 0;
+  let ipControlHasFolder = false;
   const diagnosticsStorage = { load: (done) => done(null, null), save: (value, done) => ((writes += 1), done(null)) };
   const h = harness({
     capability: false,
@@ -3067,12 +3090,14 @@ test("a helper whose first question about its folder leads to nothing still work
       questions += 1;
       if (questions > 1) done({ toURI: () => "file:///private" });
     },
+    ipControl: ({ filesystem }) => filesystem.resolve("wgt-private", () => (ipControlHasFolder = true)),
   });
   h.api.onStart();
   h.advance(2000);
   assert.equal(h.state().homeControl.mode, "watcher");
   assert.ok(h.state().heartbeats > 0);
   assert.ok(writes > 0);
+  assert.ok(ipControlHasFolder);
   assert.ok(questions <= 3, "one answer is enough for everything that it saves");
 });
 
@@ -3099,6 +3124,79 @@ test("a helper that starts after a gap says since when there was none", () => {
   assert.match(later().find(({ kind }) => kind === "gap").detail, /The TV had stopped it$/);
 });
 
+test("behind an app the launcher page is closed, so that the TV does not take the helpers with it", () => {
+  const behind = (options) => {
+    const h = tizen10({ inputs: { 1: { name: PS5, on: true } }, ...options });
+    h.advance(20000);
+    h.control("/watch?id=" + NETFLIX);
+    h.control("/hidden");
+    h.show(NETFLIX);
+    return h;
+  };
+  const h = behind();
+  h.advance(15000);
+  assert.equal(h.closings.length, 0, "a short look into an app leaves the page open");
+  h.advance(10000);
+  assert.equal(h.closings.length, 1);
+  assert.equal(h.closings[0].path, "/api/v2/applications/" + SELF);
+  assert.ok(h.control("/check").history.some(({ detail }) => detail === "closed the launcher behind " + NETFLIX));
+  const before = h.launches.length;
+  h.advance(3600000);
+  assert.equal(h.closings.length, 1, "it is closed already");
+  assert.equal(h.launches.length, before, "the app keeps the screen");
+  h.show();
+  h.advance(5000);
+  assert.equal(h.launches.length, before + 1, "Home in the app opens the launcher anew");
+
+  const stubborn = behind({ keepsOpen: true });
+  stubborn.advance(3600000);
+  assert.equal(stubborn.closings.length, 3, "a TV that does not close it is not asked for ever");
+
+  const reopened = behind();
+  reopened.advance(60000);
+  const { length } = reopened.closings;
+  for (let times = 0; times < 60; times += 1) {
+    // From a PC or a phone, over the app. The TV says that the launcher runs before it is on screen.
+    reopened.statuses.set(SELF, { running: true, visible: false });
+    reopened.advance(3000);
+    reopened.statuses.set(SELF, { running: false, visible: false });
+    reopened.advance(38000);
+  }
+  assert.equal(reopened.closings.length, length, "a launcher that is just opening is left alone");
+
+  for (const [path, why] of [
+    ["/leave?input=HDMI:1&on=1", "a console"],
+    ["/leave?input=TV", "Live TV"],
+    ["/leave", "Samsung Home"],
+  ]) {
+    const other = tizen10({ inputs: { 1: { name: PS5, on: true } } });
+    other.advance(20000);
+    other.control(path);
+    other.control("/hidden");
+    other.show();
+    other.advance(3600000);
+    assert.equal(other.closings.length, 0, why);
+  }
+  const older = harness({ capability: false, platform: "9.0" });
+  older.api.onStart();
+  older.control("/watch?id=" + NETFLIX);
+  older.show(NETFLIX);
+  older.advance(3600000);
+  assert.equal(older.closings.length, 0, "an older TV");
+});
+
+test("the launcher page stays open when an app does not keep the screen", () => {
+  const h = inNetflix({ keepsOpen: true });
+  const { length } = h.closings;
+  h.suspend(3600000);
+  h.show();
+  h.advance(60000);
+  assert.equal(h.closings.length, length, "after standby");
+  h.control("/watch?id=" + NETFLIX);
+  h.advance(60000);
+  assert.equal(h.closings.length, length, "the app never came on screen");
+});
+
 test("standby, a power cut and the usual restarts are no gap", () => {
   const { createLifeSign } = serviceModules["./createLifeSign"];
   const stored = new Map();
@@ -3107,14 +3205,20 @@ test("standby, a power cut and the usual restarts are no gap", () => {
     getValue: (key) => stored.get(key),
     setValue: (key, value) => stored.set(key, value),
   };
-  let tv = { at: 5000, awake: 5000, boot: "first" };
-  const newSign = () => createLifeSign(storage, { awakeMs: () => tv.awake, bootId: () => tv.boot, now: () => tv.at });
+  let tv = { at: 5000, awake: 5000, boot: "first", free: 61 };
+  const newSign = () =>
+    createLifeSign(storage, {
+      awakeMs: () => tv.awake,
+      bootId: () => tv.boot,
+      freeMemoryMb: () => tv.free,
+      now: () => tv.at,
+    });
   assert.equal(newSign().gap(), null, "the first helper ever");
   newSign().beat();
-  tv = { ...tv, at: 28800000, awake: 95000 };
+  tv = { ...tv, at: 28800000, awake: 95000, free: 300 };
   assert.equal(newSign().gap(), null, "a night in standby");
   tv = { ...tv, awake: 605000 };
-  assert.deepEqual(newSign().gap(), { at: 5000, awakeMs: 600000, stopped: false });
+  assert.deepEqual(newSign().gap(), { at: 5000, awakeMs: 600000, freeMemoryMb: 61, stopped: false });
   tv = { ...tv, boot: "second" };
   assert.equal(newSign().gap(), null, "a power cut");
 });
@@ -3124,7 +3228,7 @@ test("a helper that the TV has restarted does not log everything again, however 
   let h = tizen10(options);
   h.control("/watch?id=" + NETFLIX);
   h.show(NETFLIX);
-  h.advance(5000);
+  h.advance(60000);
   const seen = h.control("/check").history.length;
   const newLines = () => h.control("/check").history.slice(seen);
   const restart = () => {

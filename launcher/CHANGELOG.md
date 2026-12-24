@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.7.108 (2026-12-23)
+
+Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. With 3.7.107, the TV ended the launcher and both services at the same moment behind YouTube, and nothing brought the launcher back. The launcher page was still open behind the app then. After it had been closed from a computer, the same TV ended only one service at a time and started it again, and the other one took over within a second.
+
+
+### Bug Fixes
+
+* **service:** on Tizen 10, close the launcher page once an app has been on screen for about 20 seconds. Home in the app then opens the launcher anew, which takes a moment longer. A shorter look into an app leaves the page open, and so do consoles, Live TV and Samsung Home
+* **service:** log how much memory was free when no service was left, and the process of each service
+* **service:** IP Control asks for its folder together with the rest of the service. Its own question led to nothing in a service that the TV starts by itself, so the launcher waited for its answer in vain
+
 ## 3.7.107 (2026-12-23)
 
 Private build for the 2026 Samsung U8000H (Tizen 10), based on 3.7.0. Not an AeroTizen release. Behind an app that had been open for more than an hour, the TV had ended both the launcher and its service. Nothing brought the launcher back then, not Home and not the power button.
