@@ -14,6 +14,9 @@
 //   --asked=breaks|fine   breaks: not one that it was asked to start while it was already running
 //   --restarts=0.8        with this chance each time
 //   --appcontrol=works|never   whether AppControl starts a helper that is not running
+//   --page-stays=0.3      with this chance, the TV leaves the launcher page open behind an app, but frozen. Later it ends the
+//                 page and every helper at once and starts nothing again, like a real U8000H behind YouTube
+//   --one-process         the helpers share one process, so the TV always ends them together
 //   --movies      mostly apps that stay open for up to two hours, and the TV switched off with one on screen
 //   --new-start   the page of 3.7.107 or later, which starts a helper another way and waits for the spare one first
 //   --no-cec-on   the TV does not switch by itself to a PS5 that comes on while the launcher is on screen
@@ -74,6 +77,9 @@ const ENDS = flags.includes("--ends"),
   RESTARTS = Number(flag("restarts", "1")),
   APPCONTROL = flag("appcontrol", "works"),
   NEWSTART = flags.includes("--new-start"),
+  STAYS = Number(flag("page-stays", "0")),
+  ONEPROCESS = flags.includes("--one-process"),
+  FROZENAFTER = 10000,
   MOVIES = flags.includes("--movies");
 const MAIN = "DclHome001.Watcher",
   SPARE = "DclHome001.Spare",
@@ -420,6 +426,25 @@ function evening(seed, stats) {
       }
     };
     const http = {
+      // On a real U8000H, this closes the launcher page and leaves the helpers alone.
+      request({ path }, cb) {
+        const req = Object.assign(new EventEmitter(), { setTimeout() {}, destroy() {} });
+        req.end = () =>
+          at(
+            span(60, 900),
+            () => {
+              const shown = tv.pageAlive && tv.screen.kind === "launcher";
+              note("launcher page closed by the helper", shown ? "!!!! ON SCREEN" : "", REQ ? path : "");
+              stats.closed = (stats.closed || 0) + 1;
+              if (shown) stats.closedOnScreen = (stats.closedOnScreen || 0) + 1;
+              tv.pageAlive = false;
+              endPageCopies(100);
+              cb(Object.assign(new EventEmitter(), { statusCode: 200, resume() {} }));
+            },
+            p,
+          );
+        return req;
+      },
       get(o, cb) {
         const req = new EventEmitter();
         if (o.port === HELPER_PORT) {
@@ -711,7 +736,12 @@ function evening(seed, stats) {
     p.api = req(id === SPARE ? "./spare" : "./index");
     p.api.onStart();
     tv.copies.push(p);
-    note("service copy started", tv.copies.length, id === SPARE ? "(spare)" : "", kind === "page" ? "(by the page)" : "");
+    note(
+      "service copy started",
+      tv.copies.length,
+      id === SPARE ? "(spare)" : "",
+      kind === "page" ? "(by the page)" : "",
+    );
     return p;
   };
   const kill = (p, why) => {
@@ -745,12 +775,14 @@ function evening(seed, stats) {
       if (p.dead) return;
       if (tv.pageAlive) return tvLooks(s, p);
       if (chance(0.5)) p.api.onExit();
-      kill(p, "by the TV after ten minutes without the launcher page");
-      stats.ended = (stats.ended || 0) + 1;
-      if ((ASKED === "breaks" && s.asked) || !chance(RESTARTS)) {
-        stats.notRestarted = (stats.notRestarted || 0) + 1;
-        note("   and it does not start it again");
-      } else tvStarts(p.id, span(800, 2500));
+      for (const c of ONEPROCESS ? tv.copies.filter((x) => x.kind !== "page") : [p]) {
+        kill(c, "by the TV after ten minutes without the launcher page");
+        stats.ended = (stats.ended || 0) + 1;
+        if ((ASKED === "breaks" && service(c.id).asked) || !chance(RESTARTS)) {
+          stats.notRestarted = (stats.notRestarted || 0) + 1;
+          note("   and it does not start it again");
+        } else tvStarts(c.id, span(800, 2500));
+      }
     });
   // `wrt:service` starts one copy that goes away with the launcher, and has the TV start one that stays.
   const pageStarts = (id) => {
@@ -761,11 +793,23 @@ function evening(seed, stats) {
     for (const c of tv.copies.filter((x) => x.kind === "page"))
       at(span(0, ms), () => kill(c, "by the TV, as the launcher goes to the background"));
   };
+  const endTogether = (since) =>
+    at(span(10, 40) * 60000, () => {
+      if (!tv.pageAlive || tv.since !== since) return;
+      tv.pageAlive = false;
+      note("the TV ends the launcher page and every helper at once");
+      stats.together = (stats.together || 0) + 1;
+      for (const c of [...tv.copies]) kill(c, "together with the page");
+    });
   const leaveLauncher = () => {
     endPageCopies(500);
     const since = mono;
     at(span(20, 90) * 1000, () => {
-      if (!tv.pageAlive || tv.since !== since || !chance(0.7)) return;
+      if (!tv.pageAlive || tv.since !== since) return;
+      if (!chance(STAYS ? 1 - STAYS : 0.7)) {
+        if (STAYS) endTogether(since);
+        return;
+      }
       tv.pageAlive = false;
       note("launcher page closed by the TV");
       endPageCopies(100);
@@ -804,18 +848,19 @@ function evening(seed, stats) {
     };
     look();
   };
+  const isFrozen = () => tv.screen.kind !== "launcher" && mono - tv.since > FROZENAFTER;
   const startPage = () => {
     const life = (tv.life = (tv.life || 0) + 1);
     tv.pageAlive = true;
     tv.answered = false;
-    const alive = () => tv.pageAlive && tv.life === life;
+    const alive = () => tv.pageAlive && tv.life === life && !(STAYS && isFrozen());
     const check = () => alive() && (tv.owner && !tv.owner.dead ? null : needHelper(life));
     at(span(1200, 1800), () => alive() && (tv.owner && !tv.owner.dead ? helperReady() : needHelper(life)));
     // Its IP control asks for a helper a few times, also when the launcher has gone to the background by then.
     for (let i = 1; i <= 4; i++) at(1800 + i * 4000, check);
     const keep = () => {
-      if (!alive()) return;
-      if (tv.screen.kind !== "launcher") {
+      if (!tv.pageAlive || tv.life !== life) return;
+      if (alive() && tv.screen.kind !== "launcher") {
         check();
         page("/");
       }
@@ -1741,6 +1786,9 @@ else {
     console.log(
       `Helpers ended by the TV: ${stats.ended}, not started again by it: ${stats.notRestarted || 0}, page asked for one: ${stats.starts || 0}`,
     );
+  if (stats.together) console.log("Page and helpers ended at once, and none started again:", stats.together);
+  if (stats.closed)
+    console.log(`Page closed by the helper: ${stats.closed}, of them on screen: ${stats.closedOnScreen || 0}`);
   if (stats.wrongApp) console.log("Opened an app nobody asked for:", stats.wrongApp);
   if (stats.standby) console.log("Launches in standby:", stats.standby);
   for (const [k, v] of Object.entries(stats.returns).sort())

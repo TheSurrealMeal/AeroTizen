@@ -33,7 +33,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const startedAt = Date.now();
 const log = (...what) => console.log(((Date.now() - startedAt) / 1000).toFixed(1).padStart(6) + "s", ...what);
 
-/** The TV's local API. `tv` is { power, screen } and can change at any time. */
+/**
+ * The TV's local API. `tv` is { power, screen, pageClosed } and can change at any time. The screen shows the launcher or an
+ * app from the store, by its ID.
+ */
 function serveApi(tv) {
   const answer = (url) => {
     const id = decodeURIComponent(url.split("/").pop());
@@ -41,12 +44,15 @@ function serveApi(tv) {
       return { device: { FrameTVSupport: "false", PowerState: tv.power, modelName: "UN55U8000H" } };
     }
     if (id === LAUNCHER) {
-      return { running: true, visible: tv.power === "on" && tv.screen === "launcher" };
+      return { running: !tv.pageClosed, visible: tv.power === "on" && tv.screen === "launcher" };
     }
-    return STORE_ID.test(id) ? { running: false, visible: false } : null;
+    return STORE_ID.test(id) ? { running: tv.screen === id, visible: tv.screen === id } : null;
   };
   const server = http.createServer((request, response) => {
-    const body = answer(request.url);
+    // On a real U8000H, this closes the launcher and leaves its helpers alone. Its answer is `true`.
+    const closes = request.method === "DELETE" && request.url.endsWith("/" + LAUNCHER);
+    tv.pageClosed = tv.pageClosed || closes;
+    const body = closes || answer(request.url);
     setTimeout(() => {
       response.writeHead(body ? 200 : 404, { "content-type": "application/json" });
       response.end(JSON.stringify(body || {}));

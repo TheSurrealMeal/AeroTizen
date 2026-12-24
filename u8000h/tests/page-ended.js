@@ -1,5 +1,6 @@
 // The TV ends the helpers behind the launcher, one after the other, and never starts one again by itself. The real page and
-// the real helpers have to keep going all the same.
+// the real helpers have to keep going all the same. Then an app covers the launcher: the helper has to close the page, and
+// to open it again when Home is pressed.
 // usage: node u8000h/tests/page-ended.js build/u8000h/package
 // It says OK or WRONG for every step, and ends with an error if anything was wrong.
 "use strict";
@@ -21,14 +22,18 @@ const APP = { id: "111299001912", name: "YouTube" };
 const START_MS = 1200; // from asking the TV for a helper to its first line
 const OLDER_MS = 200_000; // a helper starts the other one three minutes after its own start
 const LIMIT_MS = 30_000;
+const SHORT_LOOK_MS = 10_000; // into an app and back, without a new start of the launcher
+const SETTLE_MS = 4_000;
 const NAMES = { [MAIN]: "main", [SPARE]: "spare" };
 let wrong = 0;
 
 (async () => {
-  const api = serveApi({ power: "on", screen: "launcher" });
+  const tv = { power: "on", screen: "launcher", pageClosed: false };
+  const api = serveApi(tv);
   const store = newStore();
   const running = {};
   const launched = [];
+  const opened = []; // by a helper
   let starts = 0;
   const start = async (id) => {
     log("the TV is asked to start the", NAMES[id], "helper");
@@ -37,7 +42,10 @@ let wrong = 0;
     await sleep(START_MS);
     const helper = startHelper(PACKAGE, store, id);
     running[id] = helper;
-    helper.on("message", ({ start: other }) => other && start(other));
+    helper.on("message", ({ start: other, launch }) => {
+      if (other) start(other);
+      if (launch) opened.push(launch);
+    });
     helper.on("exit", () => (running[id] = null));
   };
   const end = async (id) => {
@@ -59,6 +67,13 @@ let wrong = 0;
     if (what === "start helper") start(id);
     if (what === "launch") launched.push(id);
   });
+  const show = (screen) => {
+    tv.screen = screen;
+    return page.evaluate((hidden) => {
+      window.pretend.hidden = hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, screen !== "launcher");
+  };
   await expect("the page started one helper", async () => !!(await askHelper()));
   for (const id of [MAIN, SPARE, MAIN]) {
     const other = id === MAIN ? SPARE : MAIN;
@@ -83,7 +98,24 @@ let wrong = 0;
   wrong += logged === 4 ? 0 : 1;
   log(starts === 5 ? "OK:" : "WRONG:", starts, "helpers were started in all");
   wrong += starts === 5 ? 0 : 1;
+
+  const openApp = async () => {
+    await page.evaluate((app) => window.AeroTizen.apps.launch(app), APP);
+    await show(APP.id);
+  };
+  await openApp();
+  await sleep(SHORT_LOOK_MS);
+  await show("launcher");
+  await sleep(SETTLE_MS);
+  log(tv.pageClosed ? "WRONG:" : "OK:", "a short look into an app leaves the launcher open");
+  wrong += tv.pageClosed ? 1 : 0;
+  await openApp();
+  await expect("behind the app, the helper closes the launcher", async () => tv.pageClosed);
   await browser.close();
+  await expect("its helper goes on", async () => (await askHelper())?.watched === APP.id);
+  const returns = opened.length;
+  tv.screen = "nothing";
+  await expect("Home opens the launcher again", async () => opened.length > returns);
   Object.values(running).forEach((helper) => helper && helper.kill());
   api.close();
   process.exit(wrong ? 1 : 0);

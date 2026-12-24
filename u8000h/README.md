@@ -1,7 +1,7 @@
 # AeroTizen on the 2026 Samsung U8000H
 
 This branch is an unofficial build of [AeroTizen](https://github.com/helalaou/AeroTizen) 3.7.0 for one TV, the 2026
-Samsung U8000H with Tizen 10. The current version is 3.7.107. It has all of the original's changes up to
+Samsung U8000H with Tizen 10. The current version is 3.7.108. It has all of the original's changes up to
 [d59ff50](https://github.com/helalaou/AeroTizen/commit/d59ff5067096b98b3513c51a91eb8d989cbcc3a6) from December 22, 2026.
 `main` in this fork is the original, without the changes for this TV.
 
@@ -13,7 +13,8 @@ may work on other Samsung TVs with Tizen 10, but nobody has tried that.
 - The launcher opens by itself after standby and after a restart of the TV, and comes back when you press Home in an app.
 - A PlayStation 5 that switches the TV on gets the screen. When it is switched off, the launcher comes back. Nothing
   covers a game.
-- Two helpers look after each other, because this TV ends the launcher and its helper behind an app that is open for long.
+- Two helpers look after each other, and they close the launcher behind an app. This TV ends all three at some point if the
+  launcher stays open there.
 - Updates take over without a restart of the TV, from 3.7.104 on.
 - **Settings > TV check** shows what the TV tells the launcher, in one photo. The log says more:
   [docs/diagnostics.md](../docs/diagnostics.md).
@@ -31,9 +32,12 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 | Switch the PS5 off                       | Launcher after 6 seconds, and the antenna input until then               | 3.7.105          |
 | Play on the PS5                          | Nothing covered it for 1 hour 40 minutes and for 53 minutes              | 3.7.103, 3.7.105 |
 | Press Home in Netflix or Prime Video     | Launcher after 4 to 6 seconds                                            | 3.7.101          |
-| Switch it on after hours in an app       | Antenna input and no launcher, the first time that was tried             | 3.7.105          |
+| Switch it on after hours in YouTube      | Antenna input and no launcher                                            | 3.7.105, 3.7.107 |
 
-3.7.107 is meant to put the last one right. Like 3.7.106, it has only been on the simulated TV so far.
+3.7.108 is meant to put the last one right. It has only been on the simulated TV so far, but its idea was tried on the
+real one: with 3.7.107 and YouTube on screen, a computer closed the launcher page. Four minutes later the TV ended one
+helper, and three minutes after that the other one. Each time the remaining one took over within a second, and the TV
+started the first one again. After an hour of YouTube, Home led back to the launcher in about 7 seconds.
 
 ## Build and test
 
@@ -52,17 +56,19 @@ This writes `AeroTizen-U8000H.wgt` and `Set up TV.command` to `build/u8000h/out`
 | `npm test`, `npm run test:components`, `npm run test:service`                                              | The project's own tests, extended for this TV                          |
 | `npx playwright test -c u8000h/tests/playwright.config.cjs`                                                | The project's browser tests with the installed Chrome                  |
 | `node u8000h/tests/simulated-tv.js build/u8000h/package/service 1 120 --real --no-boot --wakes --new-page` | 120 random evenings on a simulated U8000H, in half a minute            |
-| The same with `--ends --movies --new-start` and without `--wakes`                                          | Evenings with movies, on which the TV ends the page and the helpers    |
+| The same with `--ends --movies --new-start --page-stays=0.3` and without `--wakes`                         | Evenings with movies, on which the TV ends the page and the helpers    |
 | `node u8000h/tests/page-ps5.js build/u8000h/package`                                                       | The real page and helper together with a PS5. Also with `--late`       |
-| `node u8000h/tests/page-ended.js build/u8000h/package`                                                     | The real page and helpers while the TV ends one helper after the other |
+| `node u8000h/tests/page-ended.js build/u8000h/package`                                                     | The same while the TV ends one helper after the other, and in an app   |
 | `node u8000h/tests/page-update.js <old package> build/u8000h/package`                                      | An update without a restart. Unzip an older `.wgt` for the old package |
 | `u8000h/tests/rehearse-update.sh <old version>`                                                            | The whole setup window, with the installer's own code and a pretend TV |
 
-With 3.7.107, all of them pass. The simulated TV has more situations, such as power cuts and a TV that answers nothing
+With 3.7.108, all of them pass. The simulated TV has more situations, such as power cuts and a TV that answers nothing
 for a while after it has started. They are listed at the top of [tests/simulated-tv.js](tests/simulated-tv.js). In nine of
-them, with 300 evenings each, 3.7.107 did as well as 3.7.106. With `--ends --movies --restarts=0.8`, a TV that starts only
-four of five helpers again, Home led back to the launcher after all 554 movies of 100 evenings. With 3.7.105 it did so
-after 295 of 567.
+them, with 300 evenings each, 3.7.108 did as well as 3.7.107.
+
+With `--ends --movies --new-start --page-stays=0.3 --one-process`, the TV leaves the page open behind three of ten apps and
+later ends everything at once. There, Home led back to the launcher after all 597 movies of 100 evenings, and the power
+button after all 143 nights. With 3.7.107, Home did so after 437 of 557 movies, and the power button after 148 of 174 nights.
 
 ## Install from a Mac
 
@@ -112,12 +118,16 @@ work. The other one waits for the port and says every five seconds that it is th
 carries on within half a second. If the TV does not start the first one again, the other one asks for that. It keeps the
 two starts at least three minutes apart, so that the TV does not end both at the same time.
 
+When an app has been on screen for about 20 seconds, the helper has the TV close the page. Home in the app then opens it
+anew. Behind a console, Live TV or Samsung's Home, the page stays open.
+
 | Part                                  | Where in `launcher/src`                                                                           |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | When to open the launcher             | `service/index.ts`: `tick`, `watchInput`, `openAfterStandby`, `openAfterPowerOn`, `needsLauncher` |
 | Which devices are on                  | `service/createInputMonitor.ts`                                                                   |
 | What survives a restart of the helper | `service/createWatcherSession.ts`, `service/openHomeStore.ts`, `service/createPrivateFolder.ts`   |
 | The second helper                     | `service/spare.ts`, `service/createCompanion.ts`                                                  |
+| Closing the page behind an app        | `service/createPageCloser.ts`                                                                     |
 | Starting a helper from the page       | `services/createHomeWatcherService.ts`                                                            |
 | How long no helper was running        | `service/createLifeSign.ts`                                                                       |
 | Making room after an update           | `service/createUpdateCheck.ts`                                                                    |
@@ -133,9 +143,16 @@ two starts at least three minutes apart, so that the TV does not end both at the
 - For about 20 seconds after waking up, it answers slowly or not at all. Its call to open the launcher holds the helper up
   for about 2 seconds, so the page must not wait for the helper then.
 - After a restart, it starts the helper only after about 87 seconds.
-- About 40 seconds after a big app has opened, it closes the launcher page. From then on it ends the helper ten minutes
-  after each start, and starts it again within 1 to 3 seconds. In one test, that went well eleven times in a row. Another
-  time it did not, and the TV was left without a launcher. Nobody knows yet what makes the difference.
+- Behind Prime Video, it closed the launcher page after about 40 seconds. Behind YouTube, it left the page open. That makes
+  the difference for the helpers:
+  - Without the page, it ends each helper every ten minutes, counted from its start, and starts it again within 1 to 3
+    seconds. That has gone well every time so far.
+  - With the page open, it leaves them alone for a while. Then it ends the page and both helpers at the same moment and
+    starts nothing again. Once that was after 10 minutes of YouTube. Another time, all three were still there after 43
+    minutes. The log says from 3.7.108 on how much memory was free.
+- A page behind an app does not seem to run for long. It never noticed that the helpers were gone.
+- `DELETE` on `/api/v2/applications/DclHome001.Home` of its local API closes the page and leaves the helpers alone. The API
+  does not know the helpers, so it cannot start one.
 - `wrt:service` in the page starts the helper twice: one copy that goes away when an app opens, and a second later one that
   the TV looks after. Only the second one stays.
 - That second copy asks three times for its private folder as it starts. The second question leads to nothing and the third
