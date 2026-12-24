@@ -36,9 +36,10 @@ There is one commit for each version, and [launcher/CHANGELOG.md](../launcher/CH
 | Switch it on after hours in YouTube                          | Antenna input and no launcher                                            | 3.7.105, 3.7.107 |
 | Switch it on after a night off, with an app on screen before | Launcher by itself, 10 seconds after the TV woke up                      | 3.7.108          |
 
-So 3.7.108 has put this right for one night so far. It closes the launcher page 20 seconds after an app has opened. After
-that, the TV ended both helpers every ten minutes for three and a half hours, and one of them was working again within 3
-seconds each time. With 3.7.107, the page had stayed open, and the TV had ended all three at once and started none again.
+With 3.7.108, the launcher is back in the morning, for one night so far. It closes the launcher page 20 seconds after an
+app has opened. After that, the TV ended both helpers every ten minutes for three and a half hours, and one of them was
+working again within 3 seconds each time. With 3.7.107, the page had stayed open, and the TV had ended all three at once
+and started none again.
 
 ## Build and test
 
